@@ -27,6 +27,20 @@ async function until(expression){
 }
 await until('window.document.querySelectorAll(".tile").length===9 && state.Writable && card("living1").Target!=null')
 assert.ok(await run('state.Demo && state.Writable'))
+const click=selector=>run(`document.querySelector('${selector}').click()`)
+const lines=()=>run('document.querySelectorAll(".graph .series").length')
+await click('[data-select="air"]')
+await click('[data-series="living1"]')
+await click('[data-series="living2"]')
+await click('[data-series="air"]')
+assert.equal(await lines(),2)
+await c('Page.reload')
+await pause(400)
+await until('document.querySelectorAll(".legend [aria-pressed=true]").length===2')
+assert.deepEqual(await run('[...selected]'),['living1','living2'])
+await click('[data-all]')
+assert.equal(await lines(),9)
+assert.equal(await run('new Set([...document.querySelectorAll(".graph .series")].map(p=>p.getAttribute("stroke"))).size'),9)
 for(const width of [320,390,701,981,1280]){
 await c('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false})
 const height=await run('Math.ceil(document.querySelector("main").getBoundingClientRect().bottom)')
@@ -35,6 +49,13 @@ if([390,1280].includes(width)){
 const img=await c('Page.captureScreenshot',{captureBeyondViewport:true,clip:{x:0,y:0,width,height,scale:1}})
 fs.writeFileSync('.tmp/'+width+'.png',Buffer.from(img.data,'base64'))
 }}
+await run('const g=document.querySelector(".graph");g.dispatchEvent(new PointerEvent("pointermove",{clientX:g.getBoundingClientRect().left+g.clientWidth/2}))')
+assert.equal(await run('[...document.querySelectorAll(".legend b")].filter(b=>b.textContent.includes("°")).length'),9)
+await click('[data-all]')
+assert.equal(await lines(),1)
+await click('[data-series="boiler"]')
+assert.equal(await lines(),1)
+await click('[data-series="kitchen"]')
 const orig=await run('card("living1").Target')
 for(const d of [1,-1]){
  await run(`document.querySelector('[data-id="living1"][data-step="${d}"]').click()`)
@@ -43,5 +64,8 @@ for(const d of [1,-1]){
 }
 await run(`document.querySelector('[data-period="0"]').click()`)
 await until('hours===0 && !loading && historyData.living1.Points.length>10000')
+assert.equal(await lines(),2)
+await click('[data-select="boiler"]')
+assert.equal(await lines(),1)
 console.log('period',await run('hours'),'points',await run('historyData.living1.Points.length'))
 }finally{await c('Browser.close')}

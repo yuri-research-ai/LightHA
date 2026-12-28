@@ -11,7 +11,10 @@ const periods = {6:'6 часов',24:'Сутки',168:'Неделя',720:'30 д�
 const fmt = n => n==null ? '—' : n.toLocaleString('ru',{minimumFractionDigits:1,maximumFractionDigits:4})+'°'
 const escapeText = text => String(text).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
 const full = t => new Date(t).toLocaleString('ru',{dateStyle:'short',timeStyle:'medium'})
-let state,selected,zone,hours=24,from,to,historyData={},loading=false,dirty=false,version=0
+let state,zone,hours=24,from,to,historyData={},loading=false,dirty=false,version=0
+let selected=new Set()
+const palette=['#bd4b18','#086ea4','#764ab8','#38702d','#b23472','#027971','#946110','#494bb7','#aa352e']
+const color=i=>palette[i]||`hsl(${i*137.5%360} 65% 36%)`
 const busy=new Set()
 function age(t){
  if(!t)return 'Нет связи'
@@ -20,12 +23,7 @@ function age(t){
  if(minutes<60)return minutes+' мин назад'
  return Math.floor(minutes/60)+' ч назад'
 }
-function plot(id,big=false){
- const points=historyData[id]?.Points||[]
- if(!points.length)return '<span class="'+(big?'empty':'spark')+'">'+(big?'Нет измерений за период':'')+'</span>'
- let low=Infinity,high=-Infinity
- for(const p of points){low=Math.min(low,p[1]);high=Math.max(high,p[1])}
- low=Math.floor(low-.05);high=Math.ceil(high+.05)
+function line(points,low,high,tone){
  let path='',dots='',previous
  for(const [t,v,w] of points){
   const x=Math.max(0,1000*(t-from)/(to-from)).toFixed(3)
@@ -35,11 +33,29 @@ function plot(id,big=false){
   if(gap)dots+='M'+x+' '+y+'h0.01'
   previous=t
  }
+ return `<path class="series" d="${path+dots}" fill="none" stroke="${tone}" stroke-width="${points.length>4000?1:2}" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`
+}
+function plot(series,big=false){
+ let low=Infinity,high=-Infinity
+ for(const {points} of series)for(const p of points){
+  low=Math.min(low,p[1]);high=Math.max(high,p[1])
+ }
+ if(!Number.isFinite(low))return big?'<span class="empty">Нет измерений за период</span>':'<span class="spark"></span>'
+ low=Math.floor(low-.05);high=Math.ceil(high+.05)
  let labels=''
  if(big)for(let j=0;j<=2;j++)labels+='<span class="tick" style="top:'+(5+j*45)+'%">'+fmt(high-(high-low)*j/2)+'</span>'
  return labels+`<svg class="${big?'':'spark'}" aria-hidden="true" viewBox="0 0 1000 100" preserveAspectRatio="none">
  ${big?'<path d="M0 5H1000M0 50H1000M0 95H1000" stroke="var(--line)" vector-effect="non-scaling-stroke" stroke-dasharray="4 4"/>':''}
- <path d="${path+dots}" fill="none" stroke="currentColor" stroke-width="${points.length>4000?1:2}" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/></svg>`
+ ${series.map(({points,tone})=>points.length?line(points,low,high,tone):'').join('')}</svg>`
+}
+function nearest(points,t){
+ if(!points.length)return
+ let a=0,b=points.length-1
+ while(a<b){const m=(a+b)>>1;if(points[m][0]<t)a=m+1;else b=m}
+ const prev=points[a-1]
+ if(prev?.[2] && t<prev[0]+prev[2])return prev
+ const p=prev&&t-prev[0]<points[a][0]-t?prev:points[a]
+ if(p[2]?t>=p[0]&&t<p[0]+p[2]:Math.abs(p[0]-t)<=3600000)return p
 }
 function power(c){
  if(!c.Power)return ''
@@ -61,10 +77,10 @@ function render(){
  $('.stamp').classList.toggle('down',!state.Online)
  $('footer').textContent=(state.Demo?'Изолированный стенд · ':'')+'Время местное · Зелёный фон — питание включено · Штриховка — нет данных'
  $('.tabs').innerHTML=[6,24,168,720,0,8760,26280,35040].map(h=>`<button aria-pressed="${hours===h}" data-period="${h}">${periods[h]}</button>`).join('')
- $('.grid').innerHTML=state.Cards.map(c=>`<div class="tile"><button class="sensor" aria-pressed="${c.ID===selected}" data-select="${c.ID}">
+ $('.grid').innerHTML=state.Cards.map(c=>`<div class="tile"><button class="sensor" aria-pressed="${selected.has(c.ID)}" data-select="${c.ID}">
  <span class="name"><span class="icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="${icons[c.Icon]||icons.bed}"/></svg></span>${escapeText(c.Name)}</span>
  <small class="${Date.now()-c.Updated>3600000?'stale':''}">${escapeText(age(c.Updated))}</small>
- <span class="val">${c.Setpoint?'<em>Сейчас</em>':''}${fmt(c.Value)}</span>${plot(c.ID)}
+ <span class="val">${c.Setpoint?'<em>Сейчас</em>':''}${fmt(c.Value)}</span>${plot([{points:historyData[c.ID].Points,tone:"currentColor"}])}
  ${c.Humidity==null?'':'<span class="hum">Влажность '+c.Humidity+'%</span>'}</button>
  ${c.Power||c.Setpoint?`<div class="controls">${stepper(c)}${power(c)}</div>`:''}</div>`).join('')
  detail()
@@ -72,7 +88,10 @@ function render(){
 const card=id=>state.Cards.find(c=>c.ID===id)
 const options=(list,id)=>list.map(c=>`<option value="${c.ID}" ${c.ID===id?'selected':''}>${escapeText(c.Name)}${c.Setpoint?' · пол':''}</option>`).join('')
 function detail(){
- const c=card(selected),events=[]
+ const series=state.Cards.map((c,i)=>({...c,tone:color(i),points:historyData[c.ID].Points}))
+ const chosen=series.filter(c=>selected.has(c.ID))
+ const c=chosen.length===1?chosen[0]:null
+ const events=[]
  const thermostats=state.Cards.filter(x=>x.Setpoint)
  const tracks=[card(zone),...state.Cards.filter(x=>x.Power&&!x.Setpoint)].filter(Boolean).map(d=>{
   const list=historyData[d.ID]?.Events||[]
@@ -91,27 +110,44 @@ function detail(){
   return `<div style="--tone:var(--${d.Setpoint?'heat':'water'})"><div class="row heating"><span class="key">${name}${d.Setpoint?`<select aria-label="Термостат пола" id="zone">${options(thermostats,d.ID)}</select>`:''}</span>${known?Math.floor(duration/3600000)+' ч '+Math.floor(duration/60000)%60+' мин':'Нет данных'}</div><div class="track">${bars}</div></div>`
  }).join('')
  const opened=$('details')?.open
- const ticks=6,points=historyData[selected]?.Points||[]
+ const ticks=6
  const label=t=>new Date(t).toLocaleString('ru',hours&&hours<=24?{hour:'2-digit',minute:'2-digit'}:hours>=8760?{month:'short',year:'2-digit'}:{day:'2-digit',month:'2-digit'})
- $('.panel').innerHTML=`<div class="row"><h2>Температура</h2><select aria-label="Датчик" id="selected">${options(state.Cards,selected)}</select></div>
- ${c.Power?`<div class="controlrow"><div class="readings"><span><em>Сейчас</em>${fmt(c.Value)}</span>${c.Setpoint?'<span><em>Задано</em>'+fmt(c.Target)+'</span>':''}</div>${power(c)}</div>`:''}
- <div class="graph">${plot(selected,true)}<div class="tip"><span></span></div></div>
+ $('.panel').innerHTML=`<div class="row"><h2>Температура</h2><button class="all" data-all aria-pressed="${chosen.length===series.length}">Все · ${series.length}</button></div>
+ <div class="legend" role="group" aria-label="Датчики на графике">${series.map(d=>`<button data-series="${d.ID}" aria-pressed="${selected.has(d.ID)}" style="--tone:${d.tone}">
+ <span>${escapeText(d.Name)}${d.Setpoint?' · пол':''}</span><b>${selected.has(d.ID)?fmt(d.points.at(-1)?.[1]):''}</b></button>`).join('')}</div>
+ <div class="cursor-time">${chosen.length} из ${series.length} · ${periods[hours]}</div>
+ ${c?.Power?`<div class="controlrow"><div class="readings"><span><em>Сейчас</em>${fmt(c.Value)}</span>${c.Setpoint?'<span><em>Задано</em>'+fmt(c.Target)+'</span>':''}</div>${power(c)}</div>`:''}
+ <div class="graph">${plot(chosen,true)}<div class="tip"><span></span></div></div>
  <div class="axis">${Array.from({length:ticks+1},(_,i)=>`<span style="left:${100*i/ticks}%">${label(from+i*(to-from)/ticks)}</span>`).join('')}</div>
- ${points[0]?.[2]?'<div class="empty">Старше трёх месяцев — средние значения. Минимум и максимум в подсказке.</div>':''}
+ ${chosen.some(d=>d.points[0]?.[2])?'<div class="empty">Старше трёх месяцев — средние значения. Минимум и максимум в подсказке.</div>':''}
  ${tracks}<details ${opened?'open':''}><summary>Журнал нагрева · ${events.length}</summary>${events.sort((a,b)=>b.start-a.start).map(e=>`<div class="row event"><span>${escapeText(e.name)}</span><span>${e.before?'До начала периода':(e.observed?'Замечено ':'')+full(e.start)} – ${e.end?(e.end[1]<0?'Связь потеряна ':'')+full(e.end[0]):'сейчас'}</span></div>`).join('')}</details>`
  const graph=$('.graph'),tip=$('.tip')
+ const caption=$('.cursor-time'),defaultCaption=caption.textContent
+ const values=chosen.map(d=>document.querySelector('[data-series="'+d.ID+'"] b'))
  graph.onpointermove=graph.onpointerdown=e=>{
-  if(!points.length)return
   const x=Math.max(0,Math.min(1,(e.clientX-graph.getBoundingClientRect().left)/graph.clientWidth))
   const t=from+x*(to-from)
-  let a=0,b=points.length-1
-  while(a<b){const m=(a+b)>>1;if(points[m][0]<t)a=m+1;else b=m}
-  const p=a&&t-points[a-1][0]<points[a][0]-t?points[a-1]:points[a]
   tip.style.cssText='display:block;left:'+100*x+'%'
-  tip.firstChild.style.transform=x>.5?'translateX(-100%)':'none'
-  tip.firstChild.textContent=full(p[0])+' · '+fmt(p[1])+(p[2]?' ('+p[2]/60000+' мин, '+fmt(p[3])+'…'+fmt(p[4])+')':'')
+  caption.textContent=full(t)
+  tip.firstChild.hidden=true
+  chosen.forEach((d,i)=>{
+   const p=nearest(d.points,t)
+   values[i].textContent=fmt(p?.[1])
+   if(!p)return
+   if(p[2])values[i].textContent+=' ('+fmt(p[3])+'…'+fmt(p[4])+')'
+   if(c){
+    tip.firstChild.hidden=false
+    tip.firstChild.style.transform=x>.5?'translateX(-100%)':'none'
+    tip.firstChild.textContent=full(p[0])+' · '+fmt(p[1])+(p[2]?' ('+p[2]/60000+' мин)':'')
+   }
+  })
  }
- graph.onpointerleave=()=>tip.style.display='none'
+ graph.onpointerleave=e=>{
+  if(e.pointerType==='touch')return
+  tip.style.display='none'
+  caption.textContent=defaultCaption
+  chosen.forEach((d,i)=>values[i].textContent=fmt(d.points.at(-1)?.[1]))
+ }
 }
 let noticeTimer
 function notice(text){
@@ -156,7 +192,11 @@ async function refresh(){
   if(key!==version)return
   state=next;from=start;to=end;historyData=data
   cachedPeriod=hours;if(reload)loadedAt=end
-  selected??=state.Cards[0].ID
+  if(!selected.size){
+   try{selected=new Set(JSON.parse(localStorage.getItem('chart')||'[]').filter(id=>card(id)))}catch{}
+  }
+  selected=new Set([...selected].filter(id=>card(id)))
+  if(!selected.size)selected.add(state.Cards[0].ID)
   zone??=state.Cards.find(c=>c.Setpoint)?.ID
   render()
  }catch(err){
@@ -178,10 +218,15 @@ async function control(c,step){
  }catch{notice(c.Name+' · Нет подтверждения. Проверьте устройство.')}
  finally{busy.delete(c.ID);refresh()}
 }
+function showSeries(ids){
+ selected=new Set(ids)
+ try{localStorage.setItem('chart',JSON.stringify(ids))}catch{}
+ if(ids.length===1&&card(ids[0]).Setpoint)zone=ids[0]
+ document.querySelectorAll('[data-select]').forEach(el=>el.setAttribute('aria-pressed',selected.has(el.dataset.select)))
+ detail()
+}
 function choose(id){
- selected=id
- if(card(id).Setpoint)zone=id
- render()
+ showSeries([id])
  $('.panel').scrollIntoView({block:'center',behavior:'smooth'})
 }
 document.addEventListener('click',e=>{
@@ -190,12 +235,20 @@ document.addEventListener('click',e=>{
  const d=button.dataset
  if(d.period){hours=+d.period;version++;refresh()}
  if(d.select)choose(d.select)
+ if(d.all!==undefined){
+  showSeries(selected.size===state.Cards.length?[...selected].slice(0,1):state.Cards.map(c=>c.ID))
+  $('[data-all]').focus({preventScroll:true})
+ }
+ if(d.series){
+  if(selected.has(d.series)&&selected.size===1)return
+  showSeries(selected.has(d.series)?[...selected].filter(id=>id!==d.series):[...selected,d.series])
+  $('[data-series="'+d.series+'"]').focus({preventScroll:true})
+ }
  if(d.power)control(card(d.power))
  if(d.step)control(card(d.id),+d.step)
 })
 document.addEventListener('change',e=>{
  if(e.target.id==='zone'){zone=e.target.value;detail()}
- if(e.target.id==='selected')choose(e.target.value)
 })
 const stream=new EventSource('/api/events')
 stream.onmessage=refresh
