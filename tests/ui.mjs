@@ -1,0 +1,47 @@
+import {spawn} from 'node:child_process'
+import fs from 'node:fs'
+import assert from 'node:assert/strict'
+fs.mkdirSync('.tmp',{recursive:true})
+const chrome=process.env.CHROME || (process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':'chromium')
+const proc=spawn(chrome,['--headless','--disable-gpu','--disable-background-networking','--no-first-run','--no-default-browser-check','--user-data-dir='+process.cwd()+'/.tmp/chrome','--remote-debugging-pipe','about:blank'],{stdio:['ignore','ignore','ignore','pipe','pipe']})
+let id=0,buf='',sessionId
+const waiting={}
+proc.stdio[4].setEncoding('utf8').on('data',s=>{
+ const list=(buf+s).split('\0');buf=list.pop()
+ for(const msg of list){const o=JSON.parse(msg);if(o.id)waiting[o.id](o.result);if(o.method==='Runtime.exceptionThrown')console.log(o.params.exceptionDetails.exception.description)}
+})
+const c=(method,params={})=>new Promise(r=>{waiting[++id]=r;proc.stdio[3].write(JSON.stringify({id,method,params,sessionId})+'\0')})
+const run=async expression=>(await c('Runtime.evaluate',{expression,returnByValue:true})).result.value
+const pause=t=>new Promise(r=>setTimeout(r,t))
+try{
+const {targetId}=await c('Target.createTarget',{url:'about:blank'})
+sessionId=(await c('Target.attachToTarget',{targetId,flatten:true})).sessionId
+await c('Runtime.enable')
+await c('Page.navigate',{url:'http://127.0.0.1:18080/'})
+async function until(expression){
+ for(let attempt=0;attempt<100;attempt++){
+  if(await run(expression))return
+  await pause(150)
+ }
+ throw Error('Timed out waiting for '+expression)
+}
+await until('window.document.querySelectorAll(".tile").length===9 && state.Writable && card("living1").Target!=null')
+assert.ok(await run('state.Demo && state.Writable'))
+for(const width of [320,390,701,981,1280]){
+await c('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false})
+const height=await run('Math.ceil(document.querySelector("main").getBoundingClientRect().bottom)')
+assert.deepEqual(await run('[document.body.scrollWidth,document.querySelectorAll(".tile").length,[...document.querySelectorAll(".tile")].filter(x=>x.scrollWidth>x.clientWidth).length]'),[width,9,0])
+if([390,1280].includes(width)){
+const img=await c('Page.captureScreenshot',{captureBeyondViewport:true,clip:{x:0,y:0,width,height,scale:1}})
+fs.writeFileSync('.tmp/'+width+'.png',Buffer.from(img.data,'base64'))
+}}
+const orig=await run('card("living1").Target')
+for(const d of [1,-1]){
+ await run(`document.querySelector('[data-id="living1"][data-step="${d}"]').click()`)
+ await until('!busy.size && !loading && card("living1").Target==='+(orig+(d===1?.5:0)))
+ assert.equal(await run('card("living1").Target'),orig+(d===1?.5:0))
+}
+await run(`document.querySelector('[data-period="0"]').click()`)
+await until('hours===0 && !loading && historyData.living1.Points.length>10000')
+console.log('period',await run('hours'),'points',await run('historyData.living1.Points.length'))
+}finally{await c('Browser.close')}

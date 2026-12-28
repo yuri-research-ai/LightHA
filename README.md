@@ -1,93 +1,87 @@
 # LightHA
 
+Локальный дашборд для Zigbee2MQTT на Go и SQLite. Веб-интерфейс из варианта A встроен через `go:embed`. В браузере работают обычный JavaScript, CSS, SVG и Server-Sent Events. Для сборки достаточно Docker с Compose. Финальный образ использует `FROM scratch`, статический бинарник и UID 10001.
 
+## Демостенд
 
-## Getting started
-
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
-
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
-
-## Add your files
-
-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
-
-```
-cd existing_repo
-git remote add origin https://gitlab.com/uriktj/lightha.git
-git branch -M main
-git push -uf origin main
+```sh
+docker compose -f compose.demo.yaml up -d --build --wait
+docker compose -f compose.demo.yaml ps
 ```
 
-## Integrate with your tools
+Открыть [LightHA](http://127.0.0.1:18080). Внутри отдельной сети работают Mosquitto и симулятор 10 устройств. У брокера нет опубликованных портов. Веб-приложение доступно на loopback. Уставки и питание меняются через MQTT и подтверждаются симулятором. После перезапуска симулятора они возвращаются к исходным.
 
-* [Set up project integrations](https://gitlab.com/uriktj/lightha/-/settings/integrations)
+При первом старте приложение заполняет отдельную демобазу четырьмя месяцами синтетической истории с шагом 10 минут. Далее симулятор публикует показания каждые 15 секунд и отвечает на команды. Для остановки с сохранением тома выполнить `docker compose -f compose.demo.yaml down`. Для долгой работы использовать домашний профиль. Объём демобазы будет расти с частотой симулятора.
 
-## Collaborate with your team
+## Подключение дома
 
-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+1. Скопировать образец командой `cp -n config/demo.json config/home.json`. Убедиться, что это обычный файл. Локальная конфигурация исключена из Git и контекста сборки.
+2. Передать Compose переменные подключения через локальное окружение или менеджер секретов. Обязателен `MQTT_URL` вида `tcp://broker.lan:1883` либо `ssl://broker.lan:8883` с доверенной цепочкой сертификатов. Дополнительно поддерживаются `MQTT_USER`, `MQTT_PASSWORD`, `MQTT_BASE` (обычно `zigbee2mqtt`), `MQTT_CLIENT_ID` (по умолчанию `lightha`). У Home Assistant и LightHA должны быть разные идентификаторы. Внутри контейнера localhost указывает на сам контейнер.
+3. Сначала использовать учётную запись с чтением `zigbee2mqtt/#`. Команда ниже читает только справочник устройств из `bridge/devices`, завершается без публикации и не открывает БД.
 
-## Test and Deploy
+```sh
+docker compose build app
+docker compose run --rm --no-deps app devices
+```
 
-Use the built-in continuous integration in GitLab.
+4. Заполнить `config/home.json` по реальным свойствам. Не менять ID сохранённых рядов при переименовании устройств. Запустить приложение с управлением по умолчанию выключенным.
 
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
+```sh
+docker compose up -d --wait
+docker compose logs --tail 50 app
+curl -fsS http://127.0.0.1:8080/api/state
+```
 
-***
+5. Сверить девять карточек, температуру воздуха и пола спальни, показания обеих влажностей, текущие и заданные температуры шести термостатов. Проверить реле бойлера отдельно от датчика. Сравнить смену состояния с Home Assistant. Обновление конфигурации требует перезапуска приложения.
+6. Для телефона установить `BIND_ADDRESS` равным адресу сервера в доверенной LAN. По умолчанию используется `127.0.0.1`, порт задаёт `PORT` (8080). У интерфейса нет авторизации. Любой клиент с сетевым доступом может читать данные и при разрешённом управлении отправлять команды. Не публиковать порт в интернете.
+7. Только после проверки привязок и согласования с владельцем разрешить публикацию брокеру на конкретные `<base>/<friendly_name>/set`, задать `ALLOW_CONTROL=1` и пересоздать контейнер через `docker compose up -d --wait`. Учесть действующие автоматизации Home Assistant. Проверить по одному устройству и возвратить исходную уставку. Для возврата к чтению установить `ALLOW_CONTROL=0` и повторить запуск. Никаких автоматических сценариев включения здесь нет.
 
-# Editing this README
+### Карточки
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+В JSON один объект на карточку. Пример с условными IEEE-адресами приведён ниже.
 
-## Suggestions for a good README
+```json
+[
+  {"ID":"boiler","Name":"Бойлер","Sensor":"0x0011223344556601","Control":"0x0011223344556602","Icon":"boiler","Power":"state","On":"ON","Off":"OFF"},
+  {"ID":"living1","Name":"Гостиная 1","Sensor":"0x0011223344556603","Icon":"sofa"},
+  {"ID":"air","Name":"Спальня","Sensor":"0x0011223344556604","Icon":"bed"}
+]
+```
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
+- `ID` — уникальный стабильный ключ из латинских букв, цифр, дефиса или подчёркивания. Порядок карточек соответствует файлу. Доступны иконки boiler, snow, bed, sofa, cup, bath.
+- `Sensor` и опциональный `Control` принимают IEEE-адрес либо friendly_name из Zigbee2MQTT. Предпочтителен IEEE. Control по умолчанию совпадает с Sensor. Список карточек задан явно, имена MQTT-топиков и свойства определяются через [bridge/devices](https://www.zigbee2mqtt.io/guide/usage/mqtt_topics_and_messages.html).
+- Читаются скалярные свойства верхнего уровня JSON. Для температуры используется `temperature` или `local_temperature`, для влажности `humidity`. Имя поля температуры можно изменить через `Temperature`.
+- Уставка определяется по `current_heating_setpoint` или `occupied_heating_setpoint`. Для иных моделей задать `Setpoint`. Проверяются [exposes](https://www.zigbee2mqtt.io/guide/usage/exposes.html), доступ на запись, пределы и шаг. Если метаданных нет, кнопки недоступны. После сверки с паспортом модели можно заполнить отсутствующие `Min`, `Max`, `Step`.
+- Для термостата по умолчанию `Power=system_mode`, `On=heat`, `Off=off`. Перед включением управления проверить, что режим heat допустим и не заменяет нужное расписание auto. Поддерживаются строковые состояния. Для отдельного реле указать соответствующие ключи, как в примере.
+- Сигнал работы пола задают `Running=running_state`, `Heating=heat`, `Idle=idle`. Если модель сообщает только режим, шкала остаётся неизвестной. Для бойлера отмечается включение реле, которое само по себе не доказывает потребление энергии.
+- При изменении уставки отправляется одно свойство. Устройства получают команды без retain. Сервер ждёт до 7 секунд совпадающего сообщения о состоянии. Это подтверждение отчёта Zigbee2MQTT, а не физического нагрева. При таймауте проверить текущее состояние до повтора.
 
-## Name
-Choose a self-explaining name for your project.
+## История и эксплуатация
 
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
+SQLite находится в `/data/lightha.db`, режим WAL. Домашний и демонстрационный тома разные. Не удалять том с рабочей историей. Для резервного копирования остановить приложение, скопировать всё содержимое /data вместе с возможными WAL-файлами, затем запустить приложение.
 
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
+```sh
+docker compose stop app
+docker compose cp app:/data ./backup-lightha
+docker compose start app
+```
 
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
+Время наблюдения — время приёма в миллисекундах Unix. Повторные значения сохраняются. Retained-снимки не добавляют точек истории. В пределах последних трёх календарных месяцев UTC хранятся исходные точки. Каждый час одна транзакция сворачивает полные более старые интервалы в 15-минутные сводки, после трёх лет — в часовые. Взвешенное среднее вычисляется по сумме и числу измерений. На границе может оставаться немного больше детальных данных. События переключений и часовые сводки хранятся бессрочно.
 
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
+- `GET /health` проверяет процесс и доступность SQLite. Отдельно проверять `Online` в `GET /api/state` и время обновления каждого датчика.
+- `GET /api/history?id=living1&from=...&to=...` принимает миллисекунды UTC. Для влажности и уставки добавляются суффиксы `:humidity` и `:target`. Точка содержит [время, значение], для сводки добавлены [ширина в мс, минимум, максимум, количество]. Время сводки указывает на начало полного интервала. События включают предшествующее состояние. 1 означает включение, 0 выключение, −1 потерю наблюдения.
+- `GET /api/events` передаёт по SSE сигнал об изменениях. При использовании прокси отключить буферизацию SSE.
+- При отсутствии отчётов availability приложение может знать только последнее полученное состояние. Разрывы MQTT отмечаются на шкале. При восстановлении после аварии неизвестный период начинается с последнего наблюдения. Моменты событий внутри разрыва восстановить нельзя.
 
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
+## Проверки
 
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
+```sh
+go test -race ./...
+go vet ./...
+node tests/demo.mjs
+node tests/ui.mjs
+```
 
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
+Два последних теста используют запущенный демостенд, Node 22+ и для UI установленный Chrome или Chromium (путь задаётся через `CHROME`). Проверяются флаг Demo, все семь переключателей, шесть уставок, отбрасывание неверных значений, история, пять ширин экрана и изменение температуры в браузере. Скриншоты пишутся в .tmp. Сборка Docker также запускает Go-тесты. Снимки в mockups относятся к этапу дизайна.
 
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
-
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
-
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
-
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
-
-## License
-For open source projects, say how it is licensed.
-
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+Для диагностики после внедрения передать версию коммита, модель проблемного устройства, обезличенный фрагмент exposes, его сообщение состояния до и после действия, ожидаемый результат и время. Не передавать пароли, адреса брокера, полный каталог дома, IEEE и секреты.

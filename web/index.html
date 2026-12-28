@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LightHA</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:15px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:var(--bg);color:var(--ink);font-variant-numeric:tabular-nums;--bg:#f4f4ed;--ink:#222c23;--card:#fff;--line:#dedfd6;--muted:#687265;--accent:#507540;--soft:#e6eedb;--heat:#ce6839;--water:#458caa}
+button,a,select{font:inherit;color:inherit;cursor:pointer;text-decoration:none;background:none;border:0;padding:0}
+button:hover,a:hover{color:var(--accent)}
+header,.row,.tabs,.name,.val,.key,.axis,summary,.stamp{display:flex;align-items:center;gap:12px}
+main{width:min(1120px,92%);margin:auto;padding-bottom:50px}
+header,.row,.axis,summary{justify-content:space-between}
+header{height:83px}
+.logo{font-size:21px;font-weight:700;letter-spacing:-.8px;display:flex;align-items:center;gap:9px}
+svg{display:block}
+.logo svg{color:var(--accent);width:30px;height:30px}
+.stamp,.key,small,.axis,footer{font-size:13px;color:var(--muted)}
+.stamp:before,.key:before{content:"";width:8px;height:8px;border-radius:50%;background:var(--accent)}
+h1,h2,p{margin:0}
+h1{font-size:36px;font-weight:550;letter-spacing:-1.4px}
+h2{font-size:21px;letter-spacing:-.5px;font-weight:600}
+.intro{margin:12px 0 25px}
+.tabs{background:var(--card);border:1px solid var(--line);padding:4px;gap:2px;border-radius:13px;font-size:14px}
+.tabs button,select{padding:10px 15px;border-radius:9px}
+.tabs [aria-pressed=true],select{background:var(--soft);color:var(--accent);font-weight:600}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.tile,.panel{background:var(--card);border-radius:22px;border:1px solid var(--line);padding:22px;text-align:left;min-width:0}
+.name{font-weight:550;font-size:17px}
+.icon{padding:9px;background:var(--soft);border-radius:13px;color:var(--accent)}
+.sensor small{text-align:right}
+.val{font-size:42px;letter-spacing:-1.8px;font-weight:500;gap:4px}
+.hum{font-size:14px;color:var(--muted);gap:5px;display:flex;align-items:center;letter-spacing:0;margin-top:3px}
+.spark{width:100%;height:62px;color:var(--accent)}
+.panel{margin-top:20px;padding:26px}
+.graph{position:relative;margin:26px 0 0 44px;height:172px;touch-action:pan-y;color:var(--accent)}
+.graph svg{width:100%;height:100%}
+.tick{position:absolute;left:-44px;transform:translateY(-50%);font-size:12px;color:var(--muted)}
+.axis{margin:10px 0 20px 44px;font-size:12px}
+.tip{display:none;position:absolute;top:0;bottom:0;border-left:1px dashed currentColor;pointer-events:none}
+.tip span{display:block;background:var(--ink);color:var(--bg);padding:7px 10px;border-radius:7px;white-space:nowrap;font-size:13px}
+.track{height:12px;border-radius:4px;background:var(--bg);margin:7px 0 14px 44px;position:relative;overflow:hidden}
+.track i{position:absolute;height:100%;border-radius:3px;background:var(--tone)}
+.key{gap:7px;color:var(--ink)}
+.key:before{background:var(--tone)}
+.heating{margin-left:44px;font-size:13px}
+summary{cursor:pointer;font-size:14px;padding-top:16px;border-top:1px solid var(--line);margin-top:20px}
+summary:after{content:"+";font-size:20px}
+details[open] summary:after{content:"−"}
+.event{padding:10px 0;font-size:14px}
+footer{margin-top:22px;text-align:center}
+.axis{position:relative;height:15px}
+.axis span{position:absolute;transform:translateX(-50%);white-space:nowrap}
+.axis span:first-child{transform:none}
+.axis span:last-child{transform:translateX(-100%)}
+.key select{padding:5px 3px;font-size:12px}
+.heating{flex-wrap:wrap;gap:4px}
+.readings{display:flex;align-items:end;gap:14px;letter-spacing:-.7px;font-size:24px;font-weight:550;line-height:1.15}
+.readings span{display:grid;gap:3px}
+.readings em{font:normal 12px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:var(--muted);letter-spacing:0}
+.readings span+span{color:var(--accent);font-size:.87em}
+.power{display:flex;align-items:center;justify-content:center;gap:7px;min-height:44px;font-size:12px;font-weight:600;color:var(--muted)}
+.power i{display:block;width:38px;height:23px;border-radius:20px;background:#9098a1;padding:3px}
+.power i:before{content:"";display:block;width:17px;height:17px;border-radius:50%;background:white;transition:transform .15s}
+.power[aria-checked=true]{color:var(--accent)}
+.power[aria-checked=true] i{background:var(--accent)}
+.power[aria-checked=true] i:before{transform:translateX(15px)}
+.controlrow{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:12px}
+.controlrow .readings{margin:0;width:auto}
+.controlrow strong{font-size:23px}
+
+.tile{display:flex;flex-direction:column;padding:15px 18px 10px;transition:background .18s}
+.tile:has(.power[aria-checked=true]){background:#e1efd1;border-color:#bad29e;--accent:#39662c;--soft:#f5faef;--muted:#51654a}
+.tile:has(.sensor[aria-pressed=true]){outline:2px solid var(--accent);outline-offset:-2px}
+.sensor{display:grid;grid-template-columns:1fr 44%;align-items:center;text-align:left;gap:8px 0;width:100%;flex:1}
+.name{white-space:nowrap;grid-column:1/3;grid-row:1}
+.sensor small{grid-column:2;grid-row:1;font-size:12px}
+.val{font-size:34px;grid-column:1;grid-row:2;display:grid;gap:0}
+.val em,.stepper em{font:normal 12px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;letter-spacing:0;color:var(--muted)}
+.spark{height:46px;grid-column:2;grid-row:2}
+.hum{grid-column:1;grid-row:3;padding:6px 0}
+.controls,.stepper{display:flex;align-items:center;justify-content:space-between}
+.controls{margin-top:10px;border-top:1px solid #20391620;padding-top:7px;gap:6px}
+.power{margin-left:auto}
+.stepper{background:#ffffffb8;border:1px solid #20391620;border-radius:15px;overflow:hidden}
+.stepper button{width:46px;height:46px;color:var(--accent);font-size:23px;touch-action:manipulation}
+.stepper button:hover{background:var(--soft)}
+.stepper button:focus-visible{outline-offset:-4px}
+.stepper button:disabled{opacity:.3;cursor:default}
+.stepper output{display:grid;text-align:center;min-width:60px;font-size:18px;font-weight:600}
+@media(max-width:980px){.grid{grid-template-columns:1fr 1fr}}
+@media(max-width:700px){
+.grid{gap:9px}
+.tile{border-radius:18px;padding:12px 10px 6px}
+.tile:first-child{grid-column:1/-1}
+.sensor{grid-template-columns:1fr 41%;gap:5px 0}
+.sensor small{grid-column:1/3;grid-row:4;text-align:left;font-size:11px}
+.val{font-size:26px;letter-spacing:-1px}
+.spark{height:34px}
+.hum{font-size:13px;padding:0;grid-column:1/3}
+.controls{flex-wrap:wrap;padding-top:6px;margin-top:8px;gap:0}
+.stepper,.power{width:100%;justify-content:space-between}
+.stepper output{min-width:0;flex:1;font-size:16px}
+.stepper button{width:44px;flex-shrink:0}
+.stepper em{font-size:11px}
+.panel .power{width:auto}
+.tile:first-child .controls{border:none;margin-top:0;padding:0}
+.tile:first-child .power{width:auto}
+.tile:first-child .sensor small{grid-column:2;grid-row:1;text-align:right}
+.tile:first-child .val{font-size:32px}
+.tile:first-child .spark{height:52px}
+header{height:65px}.logo{font-size:18px}.stamp{font-size:12px;gap:6px}
+.intro{margin:6px 0 16px;align-items:start;flex-direction:column}
+h1{font-size:29px;letter-spacing:-1px}
+.tabs{width:100%}.tabs button{flex:1;padding:10px 4px}
+.name{font-size:15px;gap:7px}.icon{padding:6px;border-radius:9px}.icon svg{width:18px;height:18px}
+.panel{padding:17px 13px;border-radius:17px}
+h2{font-size:17px}select{font-size:13px;padding:10px 5px}
+.axis span:nth-child(even){display:none}
+.graph{height:150px;margin-left:35px}
+.axis,.track,.heating{margin-left:35px}.tick{left:-35px;font-size:11px}
+.axis.week span:last-child{display:block}
+.axis.week span:nth-child(7){display:none}
+.key select{min-height:34px}
+.heating{margin-left:0;font-size:12px}
+.event .key{font-size:12px}
+}
+
+@media(max-width:365px){
+main{width:96%}.tile{padding-inline:6px}.grid{gap:6px}.name{font-size:14px;gap:4px}
+.stepper output{font-size:14px}.stepper em{font-size:10px}
+}
+.tabs{flex-wrap:wrap}.tabs button{white-space:nowrap;padding:9px 10px}.stamp.down:before{background:#ca622e}button:disabled{opacity:.55;cursor:default}.stale{color:#ab4a25}.sensor small{white-space:nowrap}.sensor .name{max-width:65%;overflow:hidden}.track{background:repeating-linear-gradient(45deg,#e1e1dc 0 2px,#fafaf9 2px 6px)}.track .idle{background:#eeeee9}.empty{color:var(--muted);font-size:13px;margin:12px 0}.tip{z-index:2}.tip span{max-width:170px;white-space:normal;width:max-content}.panel select{max-width:53%}.event{flex-wrap:wrap}.key select{max-width:150px}.event span:last-child{text-align:right}#notice:not(:empty){position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--ink);color:white;padding:12px 20px;z-index:5;border-radius:12px}.graph{cursor:crosshair}.grid:empty+.panel{display:none}@media(max-width:700px){.sensor .name{max-width:100%}.tabs{display:grid;grid-template-columns:repeat(3,1fr)}.tabs button{font-size:13px}.stamp{font-size:11px}.track{margin-left:35px}.tip span{width:125px}}
+
+</style>
+<main>
+<header><div class="logo"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M3 15 16 3 29 15V28H3Z M10 21v-4m6 4v-9m6 9v-6"/></svg>LightHA</div><div class="stamp">Подключение…</div></header>
+<div class="row intro"><h1>Климат дома</h1><div class="tabs" aria-label="Период"></div></div>
+<div class="layout"><div class="grid"></div><section class="panel" id="history"></section></div>
+<footer></footer><div id="notice" role="status"></div><script src="/app.js"></script></main></html>

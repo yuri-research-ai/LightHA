@@ -1,0 +1,9 @@
+.tmp/
+.venv/
+node_modules/
+.env*
+config/home.json
+*.db*
+/lightha
+.DS_Store
+/backup-lightha*/

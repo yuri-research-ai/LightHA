@@ -1,0 +1,39 @@
+name: lightha-demo
+services:
+  broker:
+    image: eclipse-mosquitto:2.1.4-alpine@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4
+    volumes:
+      - ./config/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    networks: [mock]
+    healthcheck:
+      test: ["CMD", "mosquitto_pub", "-h", "127.0.0.1", "-t", "health", "-m", "ok"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  sim:
+    build:
+      context: .
+      target: simulator
+    networks: [mock]
+    depends_on:
+      broker:
+        condition: service_healthy
+  app:
+    build: .
+    ports: ["127.0.0.1:18080:8080"]
+    volumes:
+      - demo-data:/data
+      - ./config/demo.json:/config/home.json:ro
+    read_only: true
+    environment:
+      DEMO: "1"
+      ALLOW_CONTROL: "1"
+    networks: [mock, default]
+    depends_on:
+      broker:
+        condition: service_healthy
+networks:
+  mock:
+    internal: true
+volumes:
+  demo-data:

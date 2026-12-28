@@ -1,0 +1,375 @@
+package main
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	mqtt "github.com/eclipse/paho.mqtt.golang"
+	"log"
+	"math"
+	"os"
+	"strings"
+	"sync"
+	"time"
+)
+
+type Config struct {
+	ID, Name, Icon, Sensor, Control, Temperature, Power, On, Off, Setpoint, Running, Heating, Idle string
+	Min, Max, Step                                                                                 float64
+}
+type Card struct {
+	Config
+	Value, Humidity, Target *float64
+	Enabled, Active         *bool
+	Updated                 int64
+	CanPower, CanSet        bool
+	sensor, control         string
+	offline, controlOffline bool
+}
+type feature struct {
+	Property string
+	Access   int
+	Min      float64 `json:"value_min"`
+	Max      float64 `json:"value_max"`
+	Step     float64 `json:"value_step"`
+	Values   []string
+	Features []feature
+}
+type device struct {
+	Name       string `json:"friendly_name"`
+	IEEE       string `json:"ieee_address"`
+	Definition struct{ Exposes []feature }
+}
+type app struct {
+	mu                             sync.Mutex
+	db                             *sql.DB
+	cards                          []*Card
+	config                         []Config
+	client                         mqtt.Client
+	prefix                         string
+	write, demo, connected, bridge bool
+	changed                        chan struct{}
+	pending                        map[string]chan string
+	inventory                      bool
+	retained                       map[string][]byte
+}
+
+func (a *app) notify() { close(a.changed); a.changed = make(chan struct{}) }
+
+func (a *app) discover(devs []device) {
+	byName := map[string]device{}
+	for _, d := range devs {
+		if d.Name == "" || strings.ContainsAny(d.Name, "+#") {
+			continue
+		}
+		if d.IEEE != "" {
+			byName[d.IEEE] = d
+		}
+		byName[d.Name] = d
+	}
+	for i, c := range a.cards {
+		cfg := a.config[i]
+		if cfg.Control == "" {
+			cfg.Control = cfg.Sensor
+		}
+		src, ctrl := byName[cfg.Sensor], byName[cfg.Control]
+		if c.control != "" && c.control != ctrl.Name {
+			a.gap(c, time.Now().UnixMilli())
+		}
+		c.sensor, c.control = src.Name, ctrl.Name
+		f := map[string]feature{}
+		for _, x := range ctrl.Definition.Exposes {
+			f[x.Property] = x
+			for _, y := range x.Features {
+				f[y.Property] = y
+			}
+		}
+		if cfg.Temperature == "" {
+			cfg.Temperature = "temperature"
+			if cfg.Sensor == cfg.Control && f["local_temperature"].Property != "" {
+				cfg.Temperature = "local_temperature"
+			}
+		}
+		if cfg.Setpoint == "" {
+			for _, key := range []string{"current_heating_setpoint", "occupied_heating_setpoint"} {
+				if f[key].Property != "" {
+					cfg.Setpoint = key
+					break
+				}
+			}
+		}
+		if cfg.Setpoint != "" {
+			if cfg.Power == "" {
+				cfg.Power = "system_mode"
+				cfg.On = "heat"
+				cfg.Off = "off"
+			}
+			if cfg.Running == "" {
+				cfg.Running = "running_state"
+				cfg.Heating = "heat"
+				cfg.Idle = "idle"
+			}
+			sp := f[cfg.Setpoint]
+			if sp.Step > 0 {
+				cfg.Step = sp.Step
+			}
+			if sp.Max > sp.Min {
+				cfg.Min = sp.Min
+				cfg.Max = sp.Max
+			}
+		}
+		c.Config = cfg
+		c.CanSet = cfg.Setpoint != "" && cfg.Step > 0 && cfg.Max > cfg.Min && f[cfg.Setpoint].Access&2 != 0
+		p := f[cfg.Power]
+		c.CanPower = cfg.Power != "" && p.Access&2 != 0 && cfg.On != "" && cfg.Off != "" && cfg.On != cfg.Off
+		if len(p.Values) > 0 {
+			c.CanPower = c.CanPower && has(p.Values, cfg.On) && has(p.Values, cfg.Off)
+		}
+	}
+}
+func has(values []string, s string) bool {
+	for _, v := range values {
+		if v == s {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *app) gap(c *Card, at int64) {
+	c.Enabled = nil
+	c.Active = nil
+	c.Target = nil
+	if err := eventDB(a.db, c.ID, at, -1); err != nil {
+		log.Print(err)
+	}
+}
+func eventDB(db *sql.DB, id string, at int64, v int) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = event(tx, id, at, v); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+func (a *app) disconnect() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.connected = false
+	a.bridge = false
+	a.inventory = false
+	a.retained = nil
+	for _, c := range a.cards {
+		a.gap(c, time.Now().UnixMilli())
+		c.CanPower = false
+		c.CanSet = false
+	}
+	a.notify()
+}
+
+func boolean(value any, on, off string) *bool {
+	if value == nil || on == "" || off == "" {
+		return nil
+	}
+	b := value == on
+	if !b && value != off {
+		return nil
+	}
+	return &b
+}
+
+func (a *app) receive(topic string, payload []byte, retained bool, now int64) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.ingest(topic, payload, retained, now)
+}
+
+func (a *app) ingest(topic string, payload []byte, retained bool, now int64) error {
+	if topic == "bridge/devices" {
+		var list []device
+		if err := json.Unmarshal(payload, &list); err != nil {
+			return err
+		}
+		a.discover(list)
+		a.inventory = true
+		// Retained snapshots and the device directory can arrive in either order.
+		for name, body := range a.retained {
+			if err := a.ingest(name, body, true, now); err != nil {
+				return err
+			}
+		}
+		a.retained = nil
+		a.notify()
+		return nil
+	}
+	if !a.inventory && retained && !strings.HasPrefix(topic, "bridge/") {
+		if a.retained == nil {
+			a.retained = map[string][]byte{}
+		}
+		if len(a.retained) < 512 && len(payload) <= 16384 {
+			a.retained[topic] = append([]byte(nil), payload...)
+		}
+		return nil
+	}
+	var data map[string]any
+	if err := json.Unmarshal(payload, &data); err != nil {
+		if string(payload) != "online" && string(payload) != "offline" {
+			return nil
+		}
+		data = map[string]any{"state": string(payload)}
+	}
+	if topic == "bridge/state" {
+		a.bridge = data["state"] == "online"
+		if !a.bridge {
+			for _, c := range a.cards {
+				a.gap(c, now)
+			}
+		}
+		a.notify()
+		return nil
+	}
+	for _, c := range a.cards {
+		if topic == c.sensor+"/availability" || topic == c.control+"/availability" {
+			down := data["state"] == "offline"
+			if topic == c.sensor+"/availability" {
+				c.offline = down
+			}
+			if topic == c.control+"/availability" {
+				c.controlOffline = down
+				if down {
+					a.gap(c, now)
+				}
+			}
+			a.notify()
+			continue
+		}
+		if topic == "" || topic != c.sensor && topic != c.control {
+			continue
+		}
+		next := *c
+		tx, err := a.db.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		put := func(key, suffix string, dest **float64) {
+			if v, ok := data[key].(float64); ok && err == nil {
+				*dest = &v
+				if !retained {
+					_, err = tx.Exec("INSERT INTO samples VALUES(?,?,?)", c.ID+suffix, now, v)
+				}
+			}
+		}
+		if topic == c.sensor {
+			if retained {
+				next.Updated = 0
+			}
+			put(c.Temperature, "", &next.Value)
+			put("humidity", ":humidity", &next.Humidity)
+			if _, ok := data[c.Temperature].(float64); ok && !retained {
+				next.Updated = now
+				next.offline = false
+			}
+		}
+		if topic == c.control && !(retained && c.controlOffline) {
+			if c.Setpoint != "" {
+				put(c.Setpoint, ":target", &next.Target)
+			}
+			if b := boolean(data[c.Power], c.On, c.Off); b != nil {
+				next.Enabled = b
+			}
+			active := boolean(data[c.Running], c.Heating, c.Idle)
+			if c.Running == "" {
+				active = boolean(data[c.Power], c.On, c.Off)
+			}
+			if active != nil {
+				next.Active = active
+				if err == nil && !retained {
+					v := 0
+					if *active {
+						v = 1
+					}
+					err = recordActivity(tx, c.ID, now, v)
+				}
+			}
+			if !retained {
+				next.controlOffline = false
+			}
+		}
+		if err != nil {
+			return err
+		}
+		if err = tx.Commit(); err != nil {
+			return err
+		}
+		*c = next
+		if ack := a.pending[c.ID]; ack != nil && !retained && topic == c.control {
+			for _, k := range []string{c.Power, c.Setpoint} {
+				if v, ok := data[k]; ok {
+					select {
+					case ack <- fmt.Sprint(k, "=", v):
+					default:
+					}
+				}
+			}
+		}
+		a.notify()
+	}
+	return nil
+}
+
+func (a *app) startMQTT() {
+	opts := mqtt.NewClientOptions().AddBroker(env("MQTT_URL", "tcp://broker:1883")).SetClientID(env("MQTT_CLIENT_ID", "lightha")).SetUsername(os.Getenv("MQTT_USER")).SetPassword(os.Getenv("MQTT_PASSWORD")).SetAutoReconnect(true).SetConnectRetry(true).SetMaxReconnectInterval(20 * time.Second)
+	opts.SetConnectionLostHandler(func(_ mqtt.Client, err error) { log.Printf("MQTT disconnected: %v", err); a.disconnect() })
+	opts.SetDefaultPublishHandler(func(_ mqtt.Client, msg mqtt.Message) {
+		name := strings.TrimPrefix(msg.Topic(), a.prefix+"/")
+		if strings.HasSuffix(name, "/set") {
+			return
+		}
+		if err := a.receive(name, msg.Payload(), msg.Retained(), time.Now().UnixMilli()); err != nil {
+			log.Printf("MQTT %s: %v", name, err)
+		}
+	})
+	opts.SetOnConnectHandler(func(client mqtt.Client) {
+		token := client.Subscribe(a.prefix+"/#", 1, nil)
+		if !token.WaitTimeout(10*time.Second) || token.Error() != nil {
+			log.Fatal("MQTT subscription failed")
+		}
+		a.mu.Lock()
+		a.connected = true
+		a.notify()
+		a.mu.Unlock()
+		log.Print("MQTT subscribed")
+	})
+	a.client = mqtt.NewClient(opts)
+	a.client.Connect()
+}
+
+type Command struct {
+	ID     string
+	Power  *bool
+	Target *float64
+}
+
+func (c *Card) command(input Command) (string, any) {
+	if c.controlOffline || c.control == "" || c.offline {
+		return "", nil
+	}
+	if input.Power != nil && input.Target == nil && c.Enabled != nil && c.CanPower {
+		if *input.Power {
+			return c.Power, c.On
+		}
+		return c.Power, c.Off
+	}
+	if input.Power == nil && input.Target != nil && c.Target != nil && c.CanSet {
+		v := *input.Target
+		n := (v - c.Min) / c.Step
+		if v >= c.Min && v <= c.Max && math.Abs(n-math.Round(n)) < 1e-6 {
+			return c.Setpoint, v
+		}
+	}
+	return "", nil
+}
