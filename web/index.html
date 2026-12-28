@@ -150,9 +150,45 @@ main{width:96%}.tile{padding-inline:6px}.grid{gap:6px}.name{font-size:14px;gap:4
  .legend b{grid-column:2;margin:0}
  .graph:has(.series ~ .series){height:215px}
 }
+.chart-toolbar,.zoom-buttons,.actions{display:flex;align-items:center;gap:6px}
+.chart-toolbar{justify-content:space-between;flex-wrap:wrap;margin:14px 0 8px}
+.interval,.zoom-buttons button,.actions button{background:var(--soft);color:var(--accent);border-radius:10px;font-size:14px;padding:8px 12px;min-height:40px}
+.zoom-buttons button[data-zoom]:not([data-zoom="0"]){font-size:20px;min-width:42px}
+.zoom-buttons button:disabled{background:var(--bg);color:var(--muted)}
+.graph{user-select:none;-webkit-user-select:none}
+.graph>*{pointer-events:none}
+.axis.two-lines{height:30px}
+.axis.two-lines span{text-align:center}
+.graph:has(.empty){height:172px}
+.chart-bottom .track i{border-radius:0}
+#dates{width:min(380px,94vw);padding:22px;border:1px solid var(--line);border-radius:20px;color:var(--ink)}
+#dates::backdrop{background:#15241955}
+#dates label{display:block;color:var(--muted);margin:16px 0}
+#dates input{display:block;width:100%;margin-top:5px;min-width:0;padding:10px;background:white;border-radius:10px;border:1px solid var(--line);font:inherit;color:var(--ink)}
+.actions{justify-content:end;margin-top:16px}
+.actions button[type=submit]{background:var(--accent);color:white}
+#range-error{color:#ab4a25;font-size:14px}
+@media(max-width:700px){
+ .interval{font-size:13px;width:100%}
+ .zoom-buttons{width:100%}
+ .zoom-buttons button{flex:1}
+ .cursor-time{font-size:12px;min-height:30px}
+}
 </style>
 <main>
 <header><div class="logo"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M3 15 16 3 29 15V28H3Z M10 21v-4m6 4v-9m6 9v-6"/></svg>LightHA</div><div class="stamp">Подключение…</div></header>
 <div class="row intro"><h1>Климат дома</h1><div class="tabs" aria-label="Период"></div></div>
-<div class="layout"><div class="grid"></div><section class="panel" id="history"></section></div>
+<div class="layout"><div class="grid"></div><section class="panel" id="history">
+<div class="chart-top"></div><div class="graph"></div><div class="chart-bottom"></div>
+</section></div>
+<dialog id="dates" aria-labelledby="range-title">
+ <form id="date-form">
+  <h2 id="range-title">Свой период</h2>
+  <label>Начало<input required type="datetime-local" id="start"></label>
+  <label>Конец<input required type="datetime-local" id="end"></label>
+  <small>Местное время</small>
+  <p id="range-error" role="alert"></p>
+  <div class="actions"><button type="button" id="cancel-range">Отмена</button><button type="submit">Применить</button></div>
+ </form>
+</dialog>
 <footer></footer><div id="notice" role="status"></div><script src="/app.js"></script></main></html>
