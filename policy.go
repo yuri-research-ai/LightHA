@@ -123,7 +123,7 @@ func (r *rule) block(now time.Time, hold override, claimed map[string]string, ca
 		r.Skip = false
 		return "Пропуск по запросу"
 	}
-	if hold.Until > now.UnixMilli() && !r.cfg.Protective {
+	if hold.Until > now.UnixMilli() && !r.cfg.Protective && (r.request.maintenance == nil || r.request.maintenance.program != nil) {
 		return "Ручное управление"
 	}
 	if r.cfg.Cooldown > 0 && now.UnixMilli()-r.LastFire < r.cfg.Cooldown.Milliseconds() {
@@ -137,7 +137,7 @@ func (r *rule) block(now time.Time, hold override, claimed map[string]string, ca
 			return "Приоритет у " + id
 		}
 		c := cards[x.Device]
-		if x.Device == r.request.ID && r.request.climate != nil {
+		if x.Device == r.request.ID && (r.request.climate != nil || r.request.maintenance != nil) {
 			continue
 		}
 		if !c.CanPower || c.Enabled == nil || c.controlOffline || !c.fresh(c.powerTime, now.UnixMilli()) {
@@ -237,7 +237,7 @@ func (a *app) manage(w http.ResponseWriter, req *http.Request) {
 			e.mu.Lock()
 			var next time.Time
 			for _, r := range e.rules {
-				if r.cfg.destination() != in.ID || r.cfg.Type == "state" {
+				if r.cfg.destination() != in.ID || r.cfg.Type == "state" || r.cfg.Type == "thermostat" {
 					continue
 				}
 				t := r.checkDue(now)

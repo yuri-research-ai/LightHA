@@ -168,13 +168,43 @@ func (a *app) send(ctx context.Context, input Command) (int, string) {
 	if !tok.WaitTimeout(3*time.Second) || tok.Error() != nil {
 		return 502, "publish failed"
 	}
+	if m := input.maintenance; m != nil {
+		if m.program == nil {
+			return 204, ""
+		}
+		a.mu.Lock()
+		ready := false
+		now := time.Now().UnixMilli()
+		for _, c := range a.cards {
+			if c.ID == input.ID && c.thermo.bht == m.bht && topic == a.prefix+"/"+c.control+"/set" && c.programReady(now, *m.program) && a.ops.overrides[c.ID].Until <= now && a.bridge && a.connected {
+				ready = true
+				// Ignore cached schedule reports received while publishing the clock.
+				ack = make(chan string, 8)
+				a.pending[input.ID] = ack
+				fields = map[string]any{c.thermo.key(): m.program.fields(m.bht)}
+			}
+		}
+		a.mu.Unlock()
+		if !ready || ctx.Err() != nil || !a.client.IsConnectionOpen() {
+			return 409, "Загрузка отменена · проверьте режим и связь"
+		}
+		data, _ = json.Marshal(fields)
+		tok = a.client.Publish(topic, 0, false, data)
+		if !tok.WaitTimeout(3*time.Second) || tok.Error() != nil {
+			return 502, "publish failed"
+		}
+	}
 	duration := 7 * time.Second
 	if deadline, ok := ctx.Deadline(); ok {
 		duration = time.Until(deadline)
 	}
 	expected := map[string]bool{}
-	for k, v := range fields {
-		expected[fmt.Sprint(k, "=", v)] = true
+	if m := input.maintenance; m != nil {
+		expected[fmt.Sprint(*m.program)] = true
+	} else {
+		for k, v := range fields {
+			expected[fmt.Sprint(k, "=", v)] = true
+		}
 	}
 	timeout := time.NewTimer(duration)
 	defer timeout.Stop()

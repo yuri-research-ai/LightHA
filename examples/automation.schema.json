@@ -5,7 +5,7 @@
   "additionalProperties": false,
   "properties": {
     "name": {"type":"string","minLength":1},
-    "type": {"enum":["schedule","state","heat_by_time","reassert"]},
+    "type": {"enum":["schedule","state","heat_by_time","reassert","thermostat"]},
     "dry_run": {"type":"boolean"},
     "days": {"type":"array","items":{"type":"integer","minimum":1,"maximum":7}},
     "windows": {
@@ -158,7 +158,18 @@
       }
     },
     "master": {"type":"string","minLength":1},
-    "mode": {"const":"queued"}
+    "mode": {"const":"queued"},
+    "time_start": {"enum":["1970","2000"]},
+    "weekly": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["weekdays","saturday","sunday"],
+      "properties": {
+        "weekdays": {"$ref":"#/$defs/periods"},
+        "saturday": {"$ref":"#/$defs/periods"},
+        "sunday": {"$ref":"#/$defs/periods"}
+      }
+    }
   },
   "required": ["name","type"],
   "oneOf": [
@@ -183,13 +194,28 @@
         "schedule": {"maxItems":0}
       },
       "required": ["action","check_interval"]
+    },
+    {
+      "properties": {"type":{"const":"thermostat"}},
+      "required": ["device","check_interval"],
+      "not": {
+        "anyOf": [
+          {"required":["action"]},
+          {"required":["conditions"]},
+          {"required":["schedule"]},
+          {"required":["additional"]},
+          {"required":["master"]},
+          {"required":["sensor"]},
+          {"required":["mode"]}
+        ]
+      }
     }
   ],
   "allOf": [
     {"if":{"required":["mode"]},"then":{"properties":{"type":{"const":"reassert"}}}},
     {
       "if": {"required":["check_interval"]},
-      "then": {"properties":{"type":{"enum":["state","reassert"]}}}
+      "then": {"properties":{"type":{"enum":["state","reassert","thermostat"]}}}
     },
     {
       "if": {"required":["action"],"properties":{"action":{"required":["else_power"]}}},
@@ -254,6 +280,26 @@
         }
       },
       "then": {"properties":{"additional":{"maxItems":0}}}
+    },
+    {
+      "if": {"anyOf":[{"required":["weekly"]},{"required":["time_start"]}]},
+      "then": {"properties":{"type":{"const":"thermostat"}}}
     }
-  ]
+  ],
+  "$defs": {
+    "periods": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["time","temperature"],
+        "properties": {
+          "time": {"type":"string","pattern":"^([01][0-9]|2[0-3]):[0-5][0-9]$"},
+          "temperature": {"type":"integer","minimum":5,"maximum":45}
+        }
+      }
+    }
+  }
 }

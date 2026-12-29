@@ -49,7 +49,7 @@ async function refreshRules(){
     journalPages.set(r.ID,page)
    }
    const runs=page.runs.filter(run=>{
- const type=run.Failed?'error':/подтверждено|Симуляция/.test(run.Message)?'yes':'no'
+ const type=run.Failed?'error':/подтверждено|программа подтверждена|отправлена в MQTT|Симуляция/.test(run.Message)?'yes':'no'
  const day=new Intl.DateTimeFormat('sv-SE',{timeZone:Timezone}).format(run.At)
  return (!$('#outcome').value||$('#outcome').value===type)&&(!$('#journal-date').value||$('#journal-date').value===day)
  })
@@ -65,7 +65,7 @@ async function refreshRules(){
     <div><dt>Последняя проверка</dt><dd class="last-check">${r.LastCheck?fmtTime(r.LastCheck):'Ещё не было'}</dd></div>
     <div><dt>Следующая проверка</dt><dd class="next-check">${r.NextCheck?fmtTime(r.NextCheck):'—'}</dd></div>
    </dl>
-   <div class="meta">Сегодня · ${r.Count} запусков ${r.LastSuccess?' · Подтверждено '+fmtTime(r.LastSuccess):''} ${r.NextCheck?' · Через '+Math.max(1,Math.ceil((r.NextCheck-Date.now())/60000))+' мин':''}</div>
+   <div class="meta">Сегодня · ${r.Count} запусков ${r.LastSuccess?(r.Thermostat?' · Отправлено ':' · Подтверждено ')+fmtTime(r.LastSuccess):''} ${r.NextCheck?' · Через '+Math.max(1,Math.ceil((r.NextCheck-Date.now())/60000))+' мин':''}</div>
    <div class="tools"><button data-preview="${id}">Проверить · YAML</button><button data-manage="${id}" data-op="pause" data-min="${r.Pause>Date.now()?0:60}">${r.Pause>Date.now()?'Возобновить · '+fmtTime(r.Pause):'Пауза 1 ч'}</button><button data-manage="${id}" data-op="skip">${r.Skip?'Отменить пропуск':'Пропустить запуск'}</button></div>
    ${r.Conflict?'<p class="problem">'+escapeText(r.Conflict)+'</p>':''}`:''}
    ${result?`<section class="check-result" aria-label="Результат последней проверки">

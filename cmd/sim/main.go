@@ -23,6 +23,7 @@ var relay = true
 func catalog() []obj {
 	var list []obj
 	for i, name := range append(demo.Names, "boiler_switch") {
+		model := ""
 		props := []obj{{"property": "temperature", "access": 1}}
 		if name == "boiler_switch" {
 			props = []obj{{"property": "state", "access": 7, "type": "binary"}, {"property": "power", "access": 1, "type": "numeric", "unit": "W"}}
@@ -35,7 +36,16 @@ func catalog() []obj {
 				{"property": "running_state", "access": 1},
 			}}}
 		}
-		list = append(list, obj{"friendly_name": name, "ieee_address": "demo-" + name, "definition": obj{"exposes": props}})
+		if i >= 3 && name != "boiler_switch" {
+			model = "ZHT-002"
+			if name == "bedroom" {
+				model = "BHT-002"
+				props = append(props, obj{"property": "preset", "access": 3}, obj{"property": "program", "access": 3})
+			} else {
+				props = append(props, obj{"property": "schedule_mode", "access": 3}, obj{"property": "programming_mode", "access": 3})
+			}
+		}
+		list = append(list, obj{"friendly_name": name, "ieee_address": "demo-" + name, "definition": obj{"exposes": props, "model": model}})
 	}
 	return list
 }
@@ -56,6 +66,7 @@ func main() {
 		b, _ := json.Marshal(data)
 		c.Publish(prefix+topic, 1, true, b)
 	}
+	programs := map[string]any{}
 	calibration := map[string]float64{"living2": 1.5}
 	ticker := time.NewTicker(15 * time.Second)
 	for {
@@ -102,6 +113,24 @@ func main() {
 			}
 			if i >= 3 {
 				data = obj{"local_temperature_calibration": calibration[name], "local_temperature": v, "current_heating_setpoint": demo.Targets[i], "system_mode": map[bool]string{true: "heat", false: "off"}[demo.Enabled[i]], "running_state": map[bool]string{true: "heat", false: "idle"}[active]}
+			}
+			if i >= 3 {
+				key := "programming_mode"
+				if name == "bedroom" {
+					data["preset"] = "program"
+					key = "program"
+				} else {
+					data["schedule_mode"] = "auto"
+				}
+				if value, ok := msg.data[key]; ok {
+					programs[name] = value
+				}
+				if value, ok := programs[name]; ok {
+					data[key] = value
+				}
+				if cmd, ok := msg.data["command"].(map[string]any); ok && cmd["command"] == "mcuSyncTime" {
+					log.Print("clock sync ", name)
+				}
 			}
 			send(name, data)
 		}

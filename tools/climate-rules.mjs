@@ -5,8 +5,9 @@ import assert from 'node:assert/strict'
 
 const rooms = ['living1','bedroom','bathroom','kitchen']
 const thermostats = [...rooms,'living2','living3']
-const rules = ['water-heater-cutout','t3-mirror',...rooms.map(id=>'outdoor-gate-'+id)].map(id=>id+'.yaml')
-const [operation,arg] = process.argv.slice(2)
+const schedules = process.argv.includes("--schedules")
+const rules = schedules ? thermostats.map(id=>"thermostat-"+id+".yaml") : ['water-heater-cutout','t3-mirror',...rooms.map(id=>'outdoor-gate-'+id)].map(id=>id+'.yaml')
+const [operation,arg] = process.argv.slice(2).filter(x=>x!=="--schedules")
 
 function prepare(root) {
   const home = path.join(root,'home.json')

@@ -23,6 +23,7 @@ type Config struct {
 	Min, Max, Step                                                                                 float64
 }
 type Card struct {
+	thermo                  thermostatState
 	targetAt, calibrationAt int64
 	calibration             *float64
 	calibrationFeature      feature
@@ -32,7 +33,7 @@ type Card struct {
 	WattTime                                    int64
 	tempLive, powerTime, switched, wattsChanged int64
 	Enabled, Active                             *bool
-	Updated                                     int64
+	Updated, ActiveAt                           int64
 	CanPower, CanSet                            bool
 	sensor, control                             string
 	offline, controlOffline                     bool
@@ -103,6 +104,15 @@ func (a *app) discover(devs []device) {
 			}
 		}
 		c.calibrationFeature = f[calibrationKey]
+		model := ctrl.Definition.Model
+		bht := model == "BHT-002" && f["program"].Property != "" && f["preset"].Property != ""
+		zht := (model == "ZHT-002" || model == "ZHT-NV" || strings.HasPrefix(model, "ZHT-NV-")) && f["programming_mode"].Property != "" && f["schedule_mode"].Property != ""
+		if c.thermo.bht != bht || !c.thermo.compatible {
+			c.thermo = thermostatState{}
+		}
+		c.thermo.compatible = bht || zht
+		c.thermo.bht = bht
+		c.thermo.writable = f[c.thermo.key()].Access&2 != 0
 		if cfg.Temperature == "" {
 			cfg.Temperature = "temperature"
 			if cfg.Sensor == cfg.Control && f["local_temperature"].Property != "" {
@@ -174,10 +184,14 @@ func (a *app) gap(c *Card, at int64) {
 	c.wattsChanged = 0
 	c.Enabled = nil
 	c.Active = nil
+	c.ActiveAt = 0
 	c.Target = nil
 	c.calibration = nil
 	c.calibrationAt = 0
 	c.targetAt = 0
+	c.thermo.modeAt = 0
+	c.thermo.programAt = 0
+	c.thermo.program = nil
 	if err := eventDB(a.db, c.ID, at, -1); err != nil {
 		log.Print(err)
 	}
@@ -345,6 +359,9 @@ func (a *app) ingest(topic string, payload []byte, retained bool, now int64) err
 			}
 		}
 		if topic == c.control && !(retained && c.controlOffline) {
+			if next.thermo.compatible {
+				next.thermo.observe(data, retained, now)
+			}
 			live := func(key, suffix string, value **float64, stamp *int64) {
 				if key == "" {
 					return
@@ -409,8 +426,14 @@ func (a *app) ingest(topic string, payload []byte, retained bool, now int64) err
 			if c.Running == "" {
 				active = boolean(data[c.Power], c.On, c.Off)
 			}
+			if _, reported := data[c.Running]; reported && c.Running != "" && (active == nil || retained) {
+				next.ActiveAt = 0
+			}
 			if active != nil {
 				next.Active = active
+				if !retained {
+					next.ActiveAt = now
+				}
 				if err == nil && !retained {
 					v := 0
 					if *active {
@@ -434,6 +457,12 @@ func (a *app) ingest(topic string, payload []byte, retained bool, now int64) err
 		}
 		*c = next
 		if ack := a.pending[c.ID]; ack != nil && !retained && topic == c.control {
+			if _, ok := data[c.thermo.key()]; ok && c.thermo.program != nil {
+				select {
+				case ack <- fmt.Sprint(*c.thermo.program):
+				default:
+				}
+			}
 			for _, k := range []string{c.Power, c.Setpoint, calibrationKey} {
 				if v, ok := data[k]; ok {
 					select {
@@ -477,10 +506,11 @@ func (a *app) startMQTT() {
 }
 
 type Command struct {
-	climate *climateUpdate
-	ID      string
-	Power   *bool
-	Target  *float64
+	maintenance *maintenance
+	climate     *climateUpdate
+	ID          string
+	Power       *bool
+	Target      *float64
 }
 
 func (c *Card) command(input Command) (string, any) {

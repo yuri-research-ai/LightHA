@@ -80,6 +80,10 @@ func (a *app) replay(w http.ResponseWriter, req *http.Request) {
 	}
 	cfg := src.cfg
 	e.mu.Unlock()
+	if cfg.Type == "thermostat" {
+		http.Error(w, "Для сверки расписания нужен текущий режим термостата", 400)
+		return
+	}
 	if rate, _ := strconv.ParseFloat(q.Get("rate"), 64); rate >= 1 && rate <= 30 && cfg.Type == "heat_by_time" {
 		cfg.Minutes = rate
 	}

@@ -48,7 +48,7 @@ function tileSummary(c){
  let min=Infinity,max=-Infinity
  for(const [,v] of ps){min=Math.min(v,min);max=Math.max(v,max)}
  const trend=old&&Math.abs(old[0]-now+3600000)<900000&&c.Value!=null&&now-c.Updated<1800000?c.Value-old[1]:null
- const heating=c.Running&&c.Active?'<b class="trend">Нагрев</b>':''
+ const heating=isHeating(c)?'<b class="trend">Нагрев</b>':''
  const hold=state.Overrides?.[c.ID]
  return `<div class="meta">${ps.length?'24 ч · '+fmt(min)+' – '+fmt(max):'Нет истории'}${trend!=null?'<span class="trend">'+(trend>0?'↑ ':trend<0?'↓ ':'→ ')+fmt(Math.abs(trend))+'/ч</span>':''}${heating}
  ${hold?.Until>now?'<br>Вручную · '+(hold.Until>now+864000000?'до отмены':full(hold.Until)):''}
@@ -152,7 +152,7 @@ document.addEventListener('click',async ev=>{
  if(d.preview){
   const data=await manage(d.preview,'preview')
   const r=(await request('/api/automations')).Rules.find(x=>x.ID===d.preview)
-  popup('Проверка без отправки',checkDetails(data.Result)+'<div class="tools"><button data-replay="'+esc(r.ID)+'">На истории за 7 дней</button></div><div id="replayed"></div>'+'<p class="meta">Действующий YAML · '+stamp(r.Loaded)+' · '+esc(r.Revision)+'</p><pre>'+esc(data.YAML)+'</pre>')
+  popup('Проверка без отправки',checkDetails(data.Result)+(r.Thermostat?'':'<div class="tools"><button data-replay="'+esc(r.ID)+'">На истории за 7 дней</button></div><div id="replayed"></div>')+'<p class="meta">Действующий YAML · '+stamp(r.Loaded)+' · '+esc(r.Revision)+'</p><pre>'+esc(data.YAML)+'</pre>')
  }
  if(d.replay){
   b.disabled=true

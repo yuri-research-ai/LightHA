@@ -27,6 +27,22 @@ async function until(expression){
 }
 await until('window.document.querySelectorAll(".tile").length===9 && state.Writable && card("living1").Target!=null')
 assert.ok(await run('state.Demo && state.Writable'))
+assert.ok(await run('isHeating({Enabled:true,Running:"running_state",Active:true,ActiveAt:Date.now()}) && !isHeating({Enabled:true,Running:"running_state",Active:false,ActiveAt:Date.now()}) && !isHeating({Enabled:true,Watts:0,WattTime:Date.now()})'))
+for(const dark of [false,true]){
+ const color=await run(`(()=>{
+  const tile=document.querySelector('[data-select="living1"]').closest('.tile')
+  const original=tile.className, theme=document.body.className
+  document.body.classList.toggle('dark',${dark})
+  tile.style.transition='none'
+  tile.classList.add('is-heating')
+  const bg=getComputedStyle(tile).backgroundColor
+  tile.className=original
+  tile.style.transition=''
+  document.body.className=theme
+  return bg
+ })()`)
+ assert.equal(color,dark?'rgb(73, 48, 29)':'rgb(255, 229, 198)')
+}
 const click=selector=>run(`document.querySelector('${selector}').click()`)
 for(const width of [390,1280]){
  await c('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false})

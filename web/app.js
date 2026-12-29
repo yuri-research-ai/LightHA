@@ -57,10 +57,16 @@ function nearest(points,t){
  const p=prev&&t-prev[0]<points[a][0]-t?prev:points[a]
  if(p[2]?t>=p[0]&&t<p[0]+p[2]:Math.abs(p[0]-t)<=3600000)return p
 }
+function isHeating(c){
+ if(!state.Online||!c.Enabled)return false
+ const fresh=at=>Date.now()-at<(c.FreshMinutes||30)*60000
+ if(c.Running)return c.Active===true&&fresh(c.ActiveAt)
+ return c.Watts>0&&fresh(c.WattTime)
+}
 function power(c){
  if(!c.Power)return ''
  const text=c.Enabled==null?'—':c.Enabled?'Вкл':'Выкл'
- return `<button class="power" role="switch" aria-label="Питание · ${escapeText(c.Name)}" aria-checked="${!!c.Enabled}" data-power="${c.ID}"
+ return `<button class="power${isHeating(c)?" is-heating":""}" role="switch" aria-label="Питание · ${escapeText(c.Name)}" aria-checked="${!!c.Enabled}" data-power="${c.ID}"
  ${!state.Writable||!c.CanPower||c.Enabled==null||busy.has(c.ID)?'disabled':''}><span>${busy.has(c.ID)?'…':text}</span><i></i></button>`
 }
 function stepper(c){
@@ -76,9 +82,9 @@ function render(){
  const label=state.Online?(state.Writable?'В сети':'Только чтение'):'Нет связи с MQTT'
  $('.stamp').textContent=(state.Demo?'Демо · ':'')+label
  $('.stamp').classList.toggle('down',!state.Online)
- $('footer').textContent=(state.Demo?'Изолированный стенд · ':'')+'Время местное · Зелёный фон — питание включено · Штриховка — нет данных'
+ $('footer').textContent=(state.Demo?'Изолированный стенд · ':'')+'Время местное · Оранжевый — идёт нагрев · Зелёный — питание включено · Штриховка — нет данных'
  $('.tabs').innerHTML=[6,24,168,720,0,8760,26280,35040].map(h=>`<button aria-pressed="${hours===h}" data-period="${h}">${periods[h]}</button>`).join('')+`<button data-range aria-pressed="${!!custom}">Свой период</button>`
- $('.grid').innerHTML=state.Cards.map(c=>`<div class="tile"><button class="sensor" aria-pressed="${selected.has(c.ID)}" data-select="${c.ID}">
+ $('.grid').innerHTML=state.Cards.map(c=>`<div class="tile${isHeating(c)?" is-heating":""}"><button class="sensor" aria-pressed="${selected.has(c.ID)}" data-select="${c.ID}">
  <span class="name"><span class="icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="${icons[c.Icon]||icons.bed}"/></svg></span>${escapeText(c.Name)}</span>
  <small class="${Date.now()-c.Updated>(c.FreshMinutes||30)*60000?'stale':''}">${escapeText(age(c.Updated))}</small>
  <span class="val">${c.Setpoint?'<em>Сейчас</em>':''}${fmt(c.Value)}</span>${plot([{points:dayPoints(c),tone:"currentColor"}],false,Date.now()-86400000,Date.now())}

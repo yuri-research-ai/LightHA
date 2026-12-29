@@ -23,6 +23,8 @@ type ruleAction struct {
 	Calibration *climateValue `yaml:"local_temperature_calibration"`
 }
 type ruleConfig struct {
+	Weekly                 *weeklyProgram
+	TimeStart              string `yaml:"time_start"`
 	Master                 string
 	Mode                   string
 	Days                   []int
@@ -80,6 +82,15 @@ func clockOK(v string) bool {
 func (r ruleConfig) validate(devices map[string]string) error {
 	if r.Priority < 0 || r.Retries < 0 || r.Retries > 2 || r.Timeout < 0 || r.Timeout > 30*time.Second || r.Timeout > 0 && r.Timeout < time.Second || r.Cooldown < 0 || r.DailyLimit < 0 || len(r.Additional) > 5 {
 		return fmt.Errorf("неверные ограничения правила")
+	}
+	if r.Type == "thermostat" {
+		if strings.TrimSpace(r.Name) == "" {
+			return fmt.Errorf("не задано name")
+		}
+		return r.validateThermostat(devices)
+	}
+	if r.Weekly != nil || r.TimeStart != "" {
+		return fmt.Errorf("weekly и time_start только для thermostat")
 	}
 	if err := r.validateAction(devices); err != nil {
 		return err
@@ -208,6 +219,9 @@ func powerWord(v bool) string {
 }
 func (r ruleConfig) describe(names map[string]string) (string, string) {
 	name := names[r.destination()]
+	if r.Type == "thermostat" {
+		return r.describeThermostat(name)
+	}
 	if r.Type == "heat_by_time" {
 		action := fmt.Sprintf("%s · нагреть до %g °C к %s · %g мин/°C", name, r.Target, r.Ready, r.Minutes)
 		for _, x := range r.Additional {

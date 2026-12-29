@@ -26,6 +26,7 @@ fs.writeFileSync(dir+'/override.yaml',`services:
 const file=(key,source)=>fs.writeFileSync(dir+'/rules/boiler-'+key+'.yaml',source)
 const sample=key=>fs.readFileSync('examples/automations/boiler-'+key+'.yaml','utf8')
 file('evening',sample('evening').replace('19:00','11:30').replace('22:00','13:30').replace('50','90'))
+for(const zone of ['kitchen','bedroom'])file(zone,fs.readFileSync('examples/automations/thermostat-'+zone+'.yaml','utf8').replace('dry_run: true','dry_run: false'))
 file('mirror',fs.readFileSync('examples/automations/t3-mirror.yaml','utf8').replace('dry_run: true','dry_run: false'))
 file('history',sample('off').replace('check_interval: 5m','check_interval: 1s').replace('for: 5m','for: 24h'))
 file('off',sample('off').replace('check_interval: 5m','check_interval: 4s').replace('for: 5m','for: 2s').replace('for: 3m','for: 2s'))
@@ -49,7 +50,14 @@ try{
  const boiler=async()=> (await get('state')).Cards[0]
  assert.ok((await get('state')).Demo)
  await until(async()=>!!(await boiler()).Updated)
- assert.equal((await get('automations')).Rules.filter(r=>r.Valid&&!r.Enabled).length,5)
+ assert.equal((await get('automations')).Rules.filter(r=>r.Valid&&!r.Enabled).length,7)
+ for(const zone of ['kitchen','bedroom']){
+  await toggle(zone,true)
+  await until(async()=> (await rule(zone)).LastResult?.Outcome.includes('программа подтверждена'))
+  assert.ok(docker('logs','sim').includes('clock sync '+zone))
+  await toggle(zone,false)
+ }
+ console.log('ZHT and BHT program and clock sent')
  await toggle('mirror',true)
  await until(async()=>{const r=await rule('mirror');return r.Count>=2 && r.LastResult.Outcome.includes('подтверждено')})
  await toggle('mirror',false)

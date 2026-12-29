@@ -1,0 +1,14 @@
+name: Гостиная 3 — часы и расписание
+type: thermostat
+device: living3
+dry_run: true
+priority: 1
+check_interval: 5m
+weekly:
+  weekdays: &daily
+    - {time: "06:00", temperature: 22}
+    - {time: "10:00", temperature: 22}
+    - {time: "17:00", temperature: 22}
+    - {time: "22:00", temperature: 16}
+  saturday: *daily
+  sunday: *daily

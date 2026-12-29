@@ -120,6 +120,12 @@ func (cmd Command) current(cards []*Card, now int64) bool {
 }
 
 func (cmd Command) description() string {
+	if m := cmd.maintenance; m != nil {
+		if m.program != nil {
+			return "Обновить часы и расписание"
+		}
+		return "Синхронизировать часы"
+	}
 	var parts []string
 	if cmd.Power != nil {
 		parts = append(parts, powerWord(*cmd.Power))
@@ -145,6 +151,13 @@ func validNumber(v, lo, hi, step float64) bool {
 	return math.Abs(n-math.Round(n)) < 1e-6
 }
 func (c Card) fields(cmd Command) map[string]any {
+	if m := cmd.maintenance; m != nil {
+		now := time.Now()
+		if c.thermo.bht != m.bht || !c.clockReady(now.UnixMilli()) || m.program != nil && !c.programReady(now.UnixMilli(), *m.program) {
+			return nil
+		}
+		return m.clock(now)
+	}
 	if cmd.climate == nil {
 		key, v := c.command(cmd)
 		if key == "" {
@@ -167,6 +180,9 @@ func (c Card) fields(cmd Command) map[string]any {
 		payload[c.Power] = value
 	}
 	if v := cmd.climate.target; v != nil {
+		if c.thermo.compatible && c.thermo.mode == "manual" {
+			return nil
+		}
 		if !c.CanSet || !validNumber(*v, c.Min, c.Max, c.Step) {
 			return nil
 		}
@@ -184,6 +200,9 @@ func (c Card) fields(cmd Command) map[string]any {
 func (r *rule) resolveClimate(cards map[string]Card, at int64) (string, bool) {
 	a := r.cfg.Action
 	dest, src := cards[a.Device], cards[r.cfg.Master]
+	if a.Setpoint != nil && dest.thermo.compatible && dest.thermo.mode == "manual" {
+		return "Ручной режим термостата · уставка сохранена", false
+	}
 	update := &climateUpdate{master: r.cfg.Master, copyPower: a.CopyPower, copyTarget: a.Setpoint != nil && a.Setpoint.master, copyCalibration: a.Calibration != nil && a.Calibration.master}
 	r.request = Command{ID: a.Device, Power: a.Power, climate: update}
 	var missing []string
@@ -248,7 +267,10 @@ func (e *engine) runQueued(ctx context.Context, id string, r *rule, snapshot rul
 	}
 	r.inFlight = false
 	if code == 204 {
-		msg = "подтверждено"
+		msg = snapshot.request.confirmation()
+		if snapshot.request.maintenance != nil {
+			r.maintenanceDone(time.UnixMilli(snapshot.LastCheck).In(e.loc))
+		}
 		r.LastSuccess = snapshot.LastCheck
 	}
 	res := *snapshot.LastResult

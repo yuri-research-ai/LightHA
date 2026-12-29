@@ -339,7 +339,7 @@ func (a *app) issue(ctx context.Context, c Command, source string, details ...st
 	code, msg := a.send(ctx, c)
 	action := c.description()
 	if code == 204 {
-		action += " · подтверждено"
+		action += " · " + c.confirmation()
 	} else {
 		action += " · " + commandMessage(msg)
 	}

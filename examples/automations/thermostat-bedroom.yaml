@@ -1,0 +1,14 @@
+name: Спальня — часы и расписание
+type: thermostat
+device: bedroom
+dry_run: true
+priority: 1
+check_interval: 5m
+weekly:
+  weekdays: &daily
+    - {time: "06:00", temperature: 22}
+    - {time: "10:00", temperature: 16}
+    - {time: "17:00", temperature: 22}
+    - {time: "23:00", temperature: 18}
+  saturday: *daily
+  sunday: *daily

@@ -19,6 +19,10 @@ import (
 
 // Runtime state and the last usable definition are committed together.
 type savedRule struct {
+	ClockDay                                          string
+	ProgramAttempt                                    int64
+	Installed                                         programData
+	Simulated                                         bool
 	Source                                            string
 	Enabled                                           bool
 	Done                                              string
@@ -285,6 +289,7 @@ func (e *engine) manual(device string, now time.Time) {
 
 type ruleView struct {
 	Revision                                  string
+	Thermostat                                bool
 	Heating                                   bool
 	Pause, LastSuccess, Loaded                int64
 	Count                                     int
@@ -378,6 +383,7 @@ func (e *engine) list() map[string]any {
 			if r.TargetUntil > now.UnixMilli() {
 				v.Action += " (до завтра)"
 			}
+			v.Thermostat = r.cfg.Type == "thermostat"
 			v.Heating = r.cfg.Type == "heat_by_time"
 			v.Device = r.cfg.destination()
 			v.Loaded = r.Loaded
@@ -437,6 +443,9 @@ func atTime(now time.Time, clock string) time.Time {
 // schedule entry may legitimately address the same relay.
 func (r *rule) decide(now time.Time, cards map[string]Card) (fire, changed bool) {
 	cfg := r.cfg
+	if cfg.Type == "thermostat" {
+		return r.thermostatCheck(now, cards)
+	}
 	on := cfg.on()
 	r.request = Command{ID: cfg.destination(), Power: &on}
 	if r.TargetUntil > now.UnixMilli() && cfg.Type == "heat_by_time" {
@@ -691,8 +700,18 @@ func (e *engine) dispatch(ctx context.Context, id string, r *rule, now time.Time
 		return
 	}
 	next := *r
+	if next.cfg.Type == "thermostat" && next.Simulated != (e.dry || next.cfg.DryRun) {
+		next.ClockDay = ""
+		next.Installed = programData{}
+		next.ProgramAttempt = 0
+		next.Simulated = e.dry || next.cfg.DryRun
+	}
 	next.cfg.Minutes = e.heatRate(r, now, cards)
 	fire, changed := next.decide(now, cards)
+	if fire && next.request.maintenance != nil && hold.Until > now.UnixMilli() && next.request.maintenance.program != nil && next.ClockDay != now.Format(time.DateOnly) {
+		next.request.maintenance.program = nil
+		next.LastResult.Reason = "Суточная синхронизация · ручное управление, расписание не меняем"
+	}
 	next.cfg = r.cfg
 	dry := e.dry || next.cfg.DryRun
 	action := next.request.description()
@@ -718,6 +737,14 @@ func (e *engine) dispatch(ctx context.Context, id string, r *rule, now time.Time
 				next.Count = 0
 			}
 			next.Count++
+			if m := next.request.maintenance; m != nil {
+				if m.program != nil {
+					next.ProgramAttempt = now.UnixMilli()
+				}
+				if dry {
+					next.maintenanceDone(now)
+				}
+			}
 			if !dry {
 				for _, d := range next.cfg.actions() {
 					claimed[d.Device] = id
@@ -760,7 +787,7 @@ func (e *engine) dispatch(ctx context.Context, id string, r *rule, now time.Time
 		e.app.audit(now.UnixMilli(), r.cfg.destination(), id, r.LastResult.Outcome+" · "+r.LastResult.Reason, true)
 	}
 	if fire && !dry {
-		if r.cfg.Type == "reassert" {
+		if r.cfg.Type == "reassert" || r.cfg.Type == "thermostat" {
 			r.inFlight = true
 			e.workers.Add(1)
 			go e.runQueued(ctx, id, r, *r)

@@ -57,3 +57,7 @@ body.dark .legend b{color:var(--ink)}
  #chart-tools button[data-chart=pin]{font-size:0}
  #chart-tools button[data-chart=pin]:after{content:"Курсор";font-size:11px}
 }
+.tile.is-heating:has(.power){background:#ffe5c6;border-color:#efab64;--accent:#a84406;--soft:#fff6e9;--muted:#80502a}
+body.dark .tile.is-heating:has(.power){background:#49301d;border-color:#a86732;--accent:#ffb467;--soft:#5a3921;--muted:#ebc8a9}
+.power.is-heating[aria-checked=true]{--accent:#bf5000}
+body.dark .power.is-heating[aria-checked=true]{--accent:#ffb467}
