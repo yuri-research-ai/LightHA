@@ -8,3 +8,6 @@ config/home.json
 .DS_Store
 /backup-lightha*/
 config/automations/
+config/rooms/
+
+private/

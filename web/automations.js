@@ -4,6 +4,8 @@ const rulePanel = $('#rules')
 const journalPages=new Map()
 let rulesLoading=false, rulesDirty=false,checkTimer
 function switchTab(rules){
+ $('#extra').hidden=true
+ document.querySelectorAll('[data-view]').forEach(b=>b.setAttribute('aria-pressed','false'))
  $('#overview').hidden=rules
  rulePanel.hidden=!rules
  rulesTab.setAttribute('aria-pressed',String(rules))
@@ -14,8 +16,8 @@ function switchTab(rules){
 rulesTab.onclick=()=>switchTab(true)
 $('#overview-tab').onclick=()=>switchTab(false)
 function updateTabs(){
- $('#nav').hidden=!state.Automations
- if(!state.Automations)switchTab(false)
+ $('#nav').hidden=false;rulesTab.hidden=!state.Automations
+ if(!state.Automations&&!rulePanel.hidden)switchTab(false)
  else if(!rulePanel.hidden)refreshRules()
 }
 function checkDetails(result){
@@ -46,7 +48,11 @@ async function refreshRules(){
     page={runs:r.Runs||[],more:r.HasMore}
     journalPages.set(r.ID,page)
    }
-   const runs=page.runs
+   const runs=page.runs.filter(run=>{
+ const type=run.Failed?'error':/подтверждено|Симуляция/.test(run.Message)?'yes':'no'
+ const day=new Intl.DateTimeFormat('sv-SE',{timeZone:Timezone}).format(run.At)
+ return (!$('#outcome').value||$('#outcome').value===type)&&(!$('#journal-date').value||$('#journal-date').value===day)
+ })
    const status=!r.Enabled?'Выключена':r.Planned>Date.now()?'Включение запланировано на '+fmtTime(r.Planned):r.Status||'Ожидание'
    return `<article class="rule ${r.Error?'invalid':r.Enabled?'active':''}">
    <div class="row"><h2>${name}</h2>
@@ -58,14 +64,17 @@ async function refreshRules(){
    <dl class="checks">
     <div><dt>Последняя проверка</dt><dd class="last-check">${r.LastCheck?fmtTime(r.LastCheck):'Ещё не было'}</dd></div>
     <div><dt>Следующая проверка</dt><dd class="next-check">${r.NextCheck?fmtTime(r.NextCheck):'—'}</dd></div>
-   </dl>`:''}
+   </dl>
+   <div class="meta">Сегодня · ${r.Count} запусков ${r.LastSuccess?' · Подтверждено '+fmtTime(r.LastSuccess):''} ${r.NextCheck?' · Через '+Math.max(1,Math.ceil((r.NextCheck-Date.now())/60000))+' мин':''}</div>
+   <div class="tools"><button data-preview="${id}">Проверить · YAML</button><button data-manage="${id}" data-op="pause" data-min="${r.Pause>Date.now()?0:60}">${r.Pause>Date.now()?'Возобновить · '+fmtTime(r.Pause):'Пауза 1 ч'}</button><button data-manage="${id}" data-op="skip">${r.Skip?'Отменить пропуск':'Пропустить запуск'}</button></div>
+   ${r.Conflict?'<p class="problem">'+escapeText(r.Conflict)+'</p>':''}`:''}
    ${result?`<section class="check-result" aria-label="Результат последней проверки">
     ${checkDetails(result)}
    </section>`:''}
    ${last&&(!result||last.At>r.LastCheck||last.Failed&&last.At!==r.LastCheck)?`<p class="${last.Failed?'failure':'last'}">${fmtTime(last.At)} · ${escapeText(last.Message)}</p>`:''}
    <details data-id="${id}" ${open.has(r.ID)?'open':''}><summary>${id} · Журнал за 7 дней (${runs.length}${page.more?'+':''})</summary>
    ${page.pinned?'<button class="journal-action" data-latest>К последним записям</button>':''}
-   ${runs.map(run=>`<div class="rule-entry"><small>${fmtTime(run.At)}</small>
+   ${runs.map(run=>`<div class="rule-entry" data-jump="${run.At}" data-device="${escapeText(r.Device)}" title="Открыть на графике"><small><button>${fmtTime(run.At)}</button></small>
     <div>${run.Result?checkDetails(run.Result):`<span class="${run.Failed?'failure':''}">${escapeText(run.Message)}</span>`}</div>
    </div>`).join('')}
    ${page.more?`<button class="journal-action" data-more ${page.loading?'disabled':''}>${page.loading?'Загрузка…':'Показать ещё'}</button>`:''}
@@ -115,3 +124,5 @@ rulePanel.addEventListener('click',async e=>{
  }catch{notice('Не удалось изменить состояние автоматизации')}
  finally{refreshRules()}
 })
+
+$('#outcome').onchange=$('#journal-date').onchange=refreshRules

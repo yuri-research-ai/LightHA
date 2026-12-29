@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"log"
 	"math"
 	"net/http"
@@ -18,15 +19,20 @@ import (
 
 // Runtime state and the last usable definition are committed together.
 type savedRule struct {
-	Source     string
-	Enabled    bool
-	Done       string
-	Planned    int64
-	LastCheck  int64
-	LastResult *checkResult
-	Latched    bool
-	LatchedAt  int64
-	RunSeq     int64
+	Source                                            string
+	Enabled                                           bool
+	Done                                              string
+	Planned                                           int64
+	LastCheck                                         int64
+	LastResult                                        *checkResult
+	Latched                                           bool
+	LatchedAt                                         int64
+	RunSeq                                            int64
+	Pause, LastFire, LastSuccess, Loaded, TargetUntil int64
+	Temporary                                         float64
+	Skip                                              bool
+	Count                                             int
+	CountDay                                          string
 }
 type runEntry struct {
 	Seq     int64
@@ -130,7 +136,11 @@ func (e *engine) reload() {
 		return
 	}
 	e.problem = ""
-	if err = e.pruneJournal(time.Now()); err != nil {
+	if err = e.pruneJournal(time.Now()); err == nil {
+		e.app.mu.Lock()
+		e.app.ops.lastPrune = time.Now().UnixMilli()
+		e.app.mu.Unlock()
+	} else {
 		e.problem = err.Error()
 	}
 	seen := map[string]bool{}
@@ -173,7 +183,7 @@ func (e *engine) reload() {
 			r.problem = err.Error()
 			continue
 		}
-		next := rule{cfg: cfg, Runs: r.Runs, olderAt: r.olderAt, pending: r.pending, savedRule: savedRule{Source: string(data), Enabled: r.Enabled, RunSeq: r.RunSeq, Done: r.Done, LastCheck: r.LastCheck, LastResult: r.LastResult}}
+		next := rule{cfg: cfg, Runs: r.Runs, olderAt: r.olderAt, pending: r.pending, savedRule: savedRule{Loaded: time.Now().UnixMilli(), Pause: r.Pause, LastFire: r.LastFire, LastSuccess: r.LastSuccess, Count: r.Count, CountDay: r.CountDay, Source: string(data), Enabled: r.Enabled, RunSeq: r.RunSeq, Done: r.Done, LastCheck: r.LastCheck, LastResult: r.LastResult}}
 		if err = e.save(id, &next); err != nil {
 			r.problem = err.Error()
 			continue
@@ -268,6 +278,12 @@ func (e *engine) manual(device string, now time.Time) {
 }
 
 type ruleView struct {
+	Revision                                  string
+	Heating                                   bool
+	Pause, LastSuccess, Loaded                int64
+	Count                                     int
+	Skip                                      bool
+	Conflict, Device                          string
 	LastResult                                *checkResult
 	ID, Name, Schedule, Action, Error, Status string
 	Valid, Enabled, Dry                       bool
@@ -281,35 +297,57 @@ func (r *rule) checkDue(now time.Time) time.Time {
 	if !r.Enabled || r.Source == "" {
 		return time.Time{}
 	}
-	nextTick := now.Add(time.Second)
-	switch r.cfg.Type {
-	case "schedule":
-		for _, s := range r.cfg.Schedule {
-			at := atTime(now, s.Time)
-			if at.After(now) {
-				return at
+	candidate := now.Add(time.Second)
+	if r.nextCheck.After(candidate) {
+		candidate = r.nextCheck
+	}
+	if r.Pause > candidate.UnixMilli() {
+		candidate = time.UnixMilli(r.Pause).In(now.Location())
+	}
+	for d := 0; d <= 8; d++ {
+		day := candidate.AddDate(0, 0, d)
+		base := atTime(day, "00:00")
+		if d == 0 {
+			base = candidate
+		}
+		if r.cfg.Type == "schedule" {
+			for _, s := range r.cfg.Schedule {
+				at := atTime(day, s.Time)
+				if at.Before(base) {
+					at = base
+				}
+				if at.Format("15:04") == s.Time && r.Done != at.Format(time.DateOnly)+" "+s.Time && r.cfg.active(at) {
+					return at
+				}
 			}
-			if now.Format("15:04") == s.Time && r.Done != now.Format(time.DateOnly)+" "+s.Time && nextTick.Format("15:04") == s.Time {
-				return nextTick
+			continue
+		}
+		if r.cfg.Type == "heat_by_time" {
+			if r.Done == day.Format(time.DateOnly) {
+				continue
+			}
+			if start := atTime(day, r.cfg.Calculate); start.After(base) {
+				base = start
+			}
+			if r.Planned > base.UnixMilli() {
+				base = time.UnixMilli(r.Planned).In(day.Location())
 			}
 		}
-		return atTime(now.AddDate(0, 0, 1), r.cfg.Schedule[0].Time)
-	case "heat_by_time":
-		if r.Done == now.Format(time.DateOnly) || !now.Before(atTime(now, r.cfg.Ready)) {
-			return atTime(now.AddDate(0, 0, 1), r.cfg.Calculate)
+		best := base
+		if !r.cfg.active(base) {
+			best = time.Time{}
+			for _, w := range r.cfg.Windows {
+				t := atTime(day, w.Start)
+				if t.After(base) && r.cfg.active(t) && (best.IsZero() || t.Before(best)) {
+					best = t
+				}
+			}
 		}
-		if begin := atTime(now, r.cfg.Calculate); now.Before(begin) {
-			return begin
-		}
-		if r.Planned > now.UnixMilli() {
-			return time.UnixMilli(r.Planned)
-		}
-	default:
-		if r.nextCheck.After(now) {
-			return r.nextCheck
+		if !best.IsZero() && (r.cfg.Type != "heat_by_time" || best.Before(atTime(day, r.cfg.Ready))) {
+			return best
 		}
 	}
-	return nextTick
+	return time.Time{}
 }
 
 func (e *engine) list() map[string]any {
@@ -325,7 +363,28 @@ func (e *engine) list() map[string]any {
 		}
 		v := ruleView{ID: id, Name: r.cfg.Name, Error: r.problem, Status: r.status, Valid: r.Source != "", Enabled: r.Enabled, Dry: e.dry || r.cfg.DryRun, Planned: r.Planned, journalPage: page}
 		if v.Valid {
-			v.Schedule, v.Action = r.cfg.describe(e.names)
+			visible := r.cfg
+			if r.TargetUntil > now.UnixMilli() {
+				visible.Target = r.Temporary
+			}
+			v.Schedule, v.Action = visible.describe(e.names)
+			v.Schedule = visible.calendar(v.Schedule)
+			if r.TargetUntil > now.UnixMilli() {
+				v.Action += " (до завтра)"
+			}
+			v.Heating = r.cfg.Type == "heat_by_time"
+			v.Device = r.cfg.destination()
+			v.Loaded = r.Loaded
+			hash := fnv.New32a()
+			hash.Write([]byte(r.Source))
+			v.Revision = fmt.Sprintf("%08x", hash.Sum32())
+			v.Pause = r.Pause
+			v.Skip = r.Skip
+			v.LastSuccess = r.LastSuccess
+			if r.CountDay == now.Format(time.DateOnly) {
+				v.Count = r.Count
+			}
+			v.Conflict = e.conflict(id, r)
 			v.LastCheck = r.LastCheck
 			v.LastResult = r.LastResult
 			if due := r.checkDue(now); !due.IsZero() {
@@ -372,6 +431,9 @@ func atTime(now time.Time, clock string) time.Time {
 // schedule entry may legitimately address the same relay.
 func (r *rule) decide(now time.Time, cards map[string]Card) (fire, changed bool) {
 	cfg := r.cfg
+	if r.TargetUntil > now.UnixMilli() && cfg.Type == "heat_by_time" {
+		cfg.Target = r.Temporary
+	}
 	at, day := now.UnixMilli(), now.Format(time.DateOnly)
 	dest := cards[cfg.destination()]
 	key := day
@@ -407,7 +469,7 @@ func (r *rule) decide(now time.Time, cards map[string]Card) (fire, changed bool)
 			}
 			return
 		}
-		if dest.Enabled != nil && *dest.Enabled && fresh(dest.powerTime, at) {
+		if dest.Enabled != nil && *dest.Enabled && dest.fresh(dest.powerTime, at) {
 			r.beginCheck(at, cards)
 			r.LastResult.Reason = "Реле уже включено"
 			r.Done = day
@@ -448,23 +510,20 @@ func (r *rule) decide(now time.Time, cards map[string]Card) (fire, changed bool)
 	if cfg.Type == "state" {
 		r.beginCheck(at, cards)
 	}
-	for _, q := range cfg.Conditions {
-		c := cards[q.id()]
-		if _, problem := reading(q.Metric, c, at); problem != "" {
-			r.waiting(c.Name + " · " + problem)
+	if ok, problem, why := r.evaluate(cards, at); !ok {
+		if problem != "" {
+			r.waiting(problem)
 			return
 		}
-		if why := q.unmet(c, at); why != "" {
-			r.LastResult.Reason = c.Name + " · " + why
-			if cfg.Type == "state" {
-				changed = r.Latched
-				r.Latched = false
-				return
-			}
-			r.Done = key
-			r.status = "Условие не выполнено"
-			return false, true
+		r.LastResult.Reason = why
+		if cfg.Type == "state" {
+			changed = r.Latched
+			r.Latched = false
+			return
 		}
+		r.Done = key
+		r.status = "Условие не выполнено"
+		return false, true
 	}
 	if cfg.Type == "state" && r.Latched {
 		// A relay or wattage change can reset a condition between checks.
@@ -481,7 +540,7 @@ func (r *rule) decide(now time.Time, cards map[string]Card) (fire, changed bool)
 			return
 		}
 	}
-	if dest.Enabled == nil || dest.controlOffline || dest.offline || !fresh(dest.powerTime, at) {
+	if dest.Enabled == nil || dest.controlOffline || dest.offline || !dest.fresh(dest.powerTime, at) {
 		r.waiting("Ожидание состояния устройства")
 		return
 	}
@@ -496,13 +555,22 @@ func (r *rule) decide(now time.Time, cards map[string]Card) (fire, changed bool)
 		r.Done = key
 	}
 	r.Planned = 0
-	if *dest.Enabled == cfg.on() {
+	satisfied := *dest.Enabled == cfg.on()
+	for _, act := range cfg.Additional {
+		if x := cards[act.Device].Enabled; x == nil || *x != *act.Power {
+			satisfied = false
+		}
+	}
+	if satisfied {
 		r.LastResult.Reason = "Реле уже " + relayState(cfg.on())
 		r.status = "Уже в нужном состоянии"
 		return false, true
 	}
 	if cfg.Type != "heat_by_time" {
 		r.LastResult.Reason = "Все условия выполнены"
+		if cfg.Any {
+			r.LastResult.Reason = "Выполнено хотя бы одно условие"
+		}
 		if len(cfg.Conditions) == 0 {
 			r.LastResult.Reason = "Наступило время по расписанию"
 		}
@@ -514,18 +582,26 @@ func (e *engine) tick(ctx context.Context, now time.Time) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	now = now.In(e.loc)
-	for id, r := range e.rules {
-		if !r.Enabled || r.Source == "" {
+	claimed := map[string]string{}
+	for _, id := range e.ordered() {
+		r := e.rules[id]
+		if !r.Enabled || r.Source == "" || r.Pause > now.UnixMilli() || !r.cfg.active(now) {
 			continue
 		}
 		if interval := r.cfg.CheckInterval; interval != nil {
-			if now.Before(r.nextCheck) {
+			if now.UnixMilli() < r.nextCheck.UnixMilli() {
 				continue
 			}
 			r.nextCheck = now.Add(*interval)
 		}
 		e.app.mu.Lock()
 		online := e.app.connected && e.app.bridge
+		hold := e.app.ops.overrides[r.cfg.destination()]
+		for _, act := range r.cfg.Additional {
+			if v := e.app.ops.overrides[act.Device]; v.Until > hold.Until {
+				hold = v
+			}
+		}
 		cards := map[string]Card{}
 		for _, c := range e.app.cards {
 			cards[c.ID] = *c
@@ -536,9 +612,39 @@ func (e *engine) tick(ctx context.Context, now time.Time) {
 			continue
 		}
 		next := *r
+		next.cfg.Minutes = e.heatRate(r, now, cards)
 		fire, changed := next.decide(now, cards)
+		next.cfg = r.cfg
 		dry := e.dry || next.cfg.DryRun
 		action := powerWord(next.cfg.on())
+		if fire {
+			why := next.block(now, hold, claimed, cards)
+			if why != "" {
+				next.LastResult.Outcome = "Не сработала"
+				next.LastResult.Reason = why
+				next.status = why
+				fire = false
+				if r.cfg.Type == "state" {
+					if !r.Skip {
+						next.Latched = r.Latched
+						next.LatchedAt = r.LatchedAt
+						changed = false
+					}
+				}
+			} else {
+				next.LastFire = now.UnixMilli()
+				if next.CountDay != now.Format(time.DateOnly) {
+					next.CountDay = now.Format(time.DateOnly)
+					next.Count = 0
+				}
+				next.Count++
+				if !dry {
+					for _, d := range next.cfg.actions() {
+						claimed[d.Device] = id
+					}
+				}
+			}
+		}
 		if fire {
 			if dry {
 				next.LastResult.Outcome = "Симуляция · " + action
@@ -570,11 +676,14 @@ func (e *engine) tick(ctx context.Context, now time.Time) {
 			continue
 		}
 		*r = next
+		if fire && dry {
+			e.app.audit(now.UnixMilli(), r.cfg.destination(), id, r.LastResult.Outcome+" · "+r.LastResult.Reason, true)
+		}
 		if fire && !dry {
-			on := r.cfg.on()
-			code, msg := e.app.send(ctx, Command{ID: r.cfg.destination(), Power: &on})
+			code, msg := e.execute(ctx, id, r.cfg, r.LastResult)
 			if code == 204 {
 				msg = "подтверждено"
+				r.LastSuccess = now.UnixMilli()
 			}
 			r.Runs[0].Message = action + " · " + commandMessage(msg)
 			r.Runs[0].Failed = code != 204

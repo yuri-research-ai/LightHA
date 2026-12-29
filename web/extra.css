@@ -1,0 +1,59 @@
+#nav{flex-wrap:wrap;gap:4px}#theme{margin-left:auto}
+#extra{max-width:1080px;margin:auto}
+.tools{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin:12px 0}
+.tools:empty{display:none}
+.tools button,.tools input,.tools select,.more,#close-sheet,.log-item{background:var(--soft);color:var(--accent);border-radius:11px;padding:10px 12px;font:inherit;font-weight:550;font-size:13px;border:0;max-width:100%}
+.tools button:hover,.tools [aria-pressed=true],.more:hover{background:var(--ink);color:var(--bg)}
+.more{background:transparent;align-self:flex-start;padding:9px 0 6px}
+.more:hover{background:transparent;color:var(--ink)}
+.meta{font-size:13px;color:var(--muted);line-height:1.55;margin:5px 0}
+.meta b{font-weight:600;color:var(--accent)}
+.tile .meta{font-size:12px}
+#extra h2,#sheet h3{margin:16px 0 8px}
+#sheet{width:min(720px,94vw);max-height:88dvh;overflow:auto;background:var(--card);color:var(--ink);padding:22px;border:none;border-radius:20px}
+#sheet::backdrop{background:#12221870}
+#close-sheet{font-size:24px;padding:4px 12px}
+#sheet pre,#extra pre{overflow-wrap:anywhere;white-space:pre-wrap;background:var(--bg);border-radius:12px;padding:14px;font-size:12px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));gap:10px;margin:12px 0}
+.stat,.surface{padding:18px;border:1px solid var(--line);background:var(--card);border-radius:18px;overflow-wrap:anywhere;min-width:0}
+.stat b{display:block;font-size:22px;letter-spacing:-.6px;font-weight:550;margin-top:8px}
+.surface{margin:12px 0}
+.record{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-bottom:1px solid var(--line);font-size:14px;flex-wrap:wrap;overflow-wrap:anywhere}
+.record:last-child{border:0}
+.record strong{font-weight:550}
+.rule-entry small button{color:var(--accent);text-decoration:underline;text-underline-offset:3px}
+#history:fullscreen{overflow:auto;border-radius:0;margin:0}
+#history:fullscreen .graph{height:50vh}
+.marker{position:absolute;top:0;height:100%;border-left:1px dashed var(--heat);width:10px;z-index:2}
+.marker:before{content:"";position:absolute;left:-4px;top:-3px;background:var(--heat);width:7px;height:7px;border-radius:50%}
+.extra-chart{position:relative;height:130px;margin:14px 0 18px 48px}.extra-chart svg{width:100%;height:100%}
+body.wall header,body.wall footer,body.wall #history{display:none}
+body.wall main{padding-top:18px;max-width:none}
+body.dark{color-scheme:dark;--bg:#141914;--card:#1e261f;--soft:#303d31;--ink:#eef3eb;--muted:#b3bfae;--accent:#add790;--line:#374637}
+body.dark .tile:has(.power[aria-checked=true]),body.dark .rule.active{background:#273e28;border-color:#58754a;--soft:#344d30;--muted:#bdcdb9;--accent:#c0e8a5}
+body.dark .legend button[aria-pressed=true],body.dark .stepper,body.dark dialog{background:var(--card);color:var(--ink)}
+body.dark .rule.invalid{background:#482a25}body.dark .problem,body.dark .stale,body.dark .failure{color:#ffb093}
+body.dark .legend b{color:var(--ink)}
+@media(max-width:700px){#nav button{padding:9px;font-size:13px}#nav{margin-bottom:14px}#theme{margin:0}.tools button,.tools select{font-size:12px;padding:10px}.stat,.surface{padding:13px}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.stat b{font-size:18px}.tile .meta{font-size:11px}.more{font-size:12px}#sheet{padding:14px}}
+.trend{display:inline-block;margin-left:7px;white-space:nowrap}
+.controls:has(.stepper){flex-wrap:wrap}
+.controls .stepper{flex:1 0 100%}
+.controls .power{width:auto;gap:8px}
+.controls .more{padding-block:11px}
+.sensor .name{max-width:100%;overflow:hidden;text-overflow:ellipsis}
+#chart-tools{margin:0 0 16px}
+#chart-tools button{padding:9px 10px}
+@media(max-width:700px){
+ #nav{display:grid;grid-template-columns:1fr 1.65fr 1fr;gap:3px;padding:4px;background:var(--card);border-radius:16px;border:1px solid var(--line)}
+ #nav button{padding:10px 4px;font-size:13px}
+ #nav:not(:has(#rules-tab:not([hidden]))){grid-template-columns:1fr 1fr 1fr}
+ .tile .trend{margin:0 6px 0 0}
+ .tile .meta .trend:first-child{display:block}
+ .tile .power span{display:none}
+ .controls .more{font-size:11px}
+ .tile:first-child .power span{display:inline}
+ #chart-tools{gap:4px;display:grid;grid-template-columns:repeat(5,1fr)}
+ #chart-tools button{padding:10px 1px;font-size:11px}
+ #chart-tools button[data-chart=pin]{font-size:0}
+ #chart-tools button[data-chart=pin]:after{content:"Курсор";font-size:11px}
+}

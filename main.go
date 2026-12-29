@@ -11,7 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"regexp"
+
 	"strconv"
 	"strings"
 	"syscall"
@@ -47,9 +47,13 @@ func (a *app) state(w http.ResponseWriter, r *http.Request) {
 			cards[i].CanPower = false
 		}
 	}
+	holds := map[string]override{}
+	for k, v := range a.ops.overrides {
+		holds[k] = v
+	}
 	online := a.connected && a.bridge
 	a.mu.Unlock()
-	reply(w, map[string]any{"Cards": cards, "Online": online, "Writable": online && a.write, "Demo": a.demo, "Automations": a.rules != nil})
+	reply(w, map[string]any{"Tariff": number("DAY_RATE", 0) > 0 || number("NIGHT_RATE", 0) > 0, "Overrides": holds, "Cards": cards, "Online": online, "Writable": online && a.write, "Demo": a.demo, "Automations": a.rules != nil})
 }
 func (a *app) stream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -100,7 +104,7 @@ func (a *app) control(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid input", 400)
 		return
 	}
-	status, msg := a.send(r.Context(), input)
+	status, msg := a.issue(r.Context(), input, "Вручную")
 	if status != 204 {
 		http.Error(w, msg, status)
 		return
@@ -111,6 +115,9 @@ func (a *app) control(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(204)
 }
 func (a *app) send(ctx context.Context, input Command) (int, string) {
+	if ctx.Err() != nil {
+		return 503, "cancelled"
+	}
 	if !a.write {
 		return 403, "read only"
 	}
@@ -131,6 +138,19 @@ func (a *app) send(ctx context.Context, input Command) (int, string) {
 		a.mu.Unlock()
 		return 409, "offline or busy"
 	}
+	if a.ops.bursts != nil {
+		now := time.Now()
+		recent := a.ops.bursts[input.ID]
+		for len(recent) > 0 && now.Sub(recent[0]) >= 10*time.Second {
+			recent = recent[1:]
+		}
+		if len(recent) >= 12 {
+			a.mu.Unlock()
+			return 429, "слишком частые команды"
+		}
+		a.ops.bursts[input.ID] = append(recent, now)
+
+	}
 	ack := make(chan string, 8)
 	a.pending[input.ID] = ack
 	a.mu.Unlock()
@@ -144,7 +164,11 @@ func (a *app) send(ctx context.Context, input Command) (int, string) {
 	if !tok.WaitTimeout(3*time.Second) || tok.Error() != nil {
 		return 502, "publish failed"
 	}
-	timeout := time.NewTimer(7 * time.Second)
+	duration := 7 * time.Second
+	if deadline, ok := ctx.Deadline(); ok {
+		duration = time.Until(deadline)
+	}
+	timeout := time.NewTimer(duration)
 	defer timeout.Stop()
 	for {
 		select {
@@ -175,16 +199,26 @@ func (a *app) routes() http.Handler {
 	if a.rules != nil {
 		a.rules.routes(mux)
 	}
+	a.extraRoutes(mux)
 	root, _ := fs.Sub(assets, "web")
 	mux.Handle("GET /", http.FileServerFS(root))
 	protected := http.NewCrossOriginProtection().Handler(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
-		protected.ServeHTTP(w, r)
+		if r.URL.Path == "/health" || a.access(w, r) {
+			protected.ServeHTTP(w, r)
+		}
 	})
 }
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "check" {
+		if err := validateFiles(); err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println("OK")
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "devices" {
 		inspectDevices()
 		return
@@ -203,20 +237,11 @@ func main() {
 	}
 	defer db.Close()
 	a := &app{db: db, prefix: strings.Trim(env("MQTT_BASE", "zigbee2mqtt"), "/"), demo: os.Getenv("DEMO") == "1", write: os.Getenv("ALLOW_CONTROL") == "1", changed: make(chan struct{}), pending: map[string]chan string{}}
-	data, err := os.ReadFile(env("CONFIG", "/config/home.json"))
-	if err != nil {
+	if err = a.setup(dbPath); err != nil {
 		log.Fatal(err)
 	}
-	if err = json.Unmarshal(data, &a.config); err != nil || len(a.config) == 0 {
-		log.Fatal("invalid configuration: ", err)
-	}
-	ids := map[string]bool{}
-	for _, cfg := range a.config {
-		if ids[cfg.ID] || !regexp.MustCompile("^[a-zA-Z0-9_-]+$").MatchString(cfg.ID) || cfg.Sensor == "" || cfg.Name == "" {
-			log.Fatal("invalid card ", cfg.ID)
-		}
-		ids[cfg.ID] = true
-		a.cards = append(a.cards, &Card{Config: cfg})
+	if err = a.readCards(); err != nil {
+		log.Fatal(err)
 	}
 	if a.demo {
 		if len(a.cards) != 9 || env("MQTT_URL", "tcp://broker:1883") != "tcp://broker:1883" {
@@ -229,6 +254,7 @@ func main() {
 	if err = compact(db, time.Now()); err != nil {
 		log.Fatal(err)
 	}
+	a.ops.lastCompact = time.Now().UnixMilli()
 	if err = restore(db, a.cards); err != nil {
 		log.Fatal(err)
 	}
@@ -241,6 +267,7 @@ func main() {
 			log.Fatal(err)
 		}
 	}
+	a.audit(time.Now().UnixMilli(), "", "Система", "Запуск LightHA", true)
 	a.startMQTT()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -248,6 +275,10 @@ func main() {
 		done := make(chan struct{})
 		go func() { defer close(done); a.rules.run(ctx) }()
 		defer func() { cancel(); <-done }()
+	}
+	go a.monitor(ctx)
+	if a.write {
+		go a.runTimers(ctx)
 	}
 	srv := http.Server{Addr: ":8080", Handler: a.routes(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
 	go func() {
@@ -266,7 +297,11 @@ func main() {
 			a.disconnect()
 			return
 		case now := <-ticker.C:
-			if err = compact(db, now); err != nil {
+			if err = compact(db, now); err == nil {
+				a.mu.Lock()
+				a.ops.lastCompact = now.UnixMilli()
+				a.mu.Unlock()
+			} else {
 				log.Print(err)
 			}
 		}

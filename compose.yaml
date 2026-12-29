@@ -7,8 +7,7 @@ services:
       - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-8080}:8080"
     volumes:
       - home-data:/data
-      - ./config/automations:/config/automations:ro
-      - ./config/home.json:/config/home.json:ro
+      - ./config:/config:ro
     environment:
       AUTOMATIONS: ${AUTOMATIONS:-0}
       AUTOMATION_DRY_RUN: ${AUTOMATION_DRY_RUN:-1}
@@ -18,6 +17,21 @@ services:
       MQTT_PASSWORD:
       MQTT_BASE:
       MQTT_CLIENT_ID:
+      CONTROL_CIDRS:
+      WEB_PASSWORD_FILE:
+      MQTT_PASSWORD_FILE:
+      AUTO_BACKUP:
+      TELEGRAM_ENABLED:
+      TELEGRAM_TOKEN_FILE:
+      TELEGRAM_CHAT:
+      SUMMARY_AT:
+      MAX_HEAT_MIN:
+      DAY_RATE:
+      NIGHT_RATE:
+      NIGHT_START:
+      NIGHT_END:
+      BUILD_VERSION:
+      BUILD_COMMIT:
       ALLOW_CONTROL: ${ALLOW_CONTROL:-0}
     read_only: true
 volumes:

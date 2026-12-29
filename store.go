@@ -17,6 +17,10 @@ func openStore(path string) (*sql.DB, error) {
  PRAGMA journal_mode=WAL;
  PRAGMA busy_timeout=5000;
  PRAGMA temp_store=MEMORY;
+ CREATE TABLE IF NOT EXISTS audit(at INTEGER,device TEXT,source TEXT,message TEXT,ok INTEGER);
+ CREATE INDEX IF NOT EXISTS audit_time ON audit(at);
+ CREATE TABLE IF NOT EXISTS overrides(id TEXT PRIMARY KEY,until INTEGER,stop INTEGER);
+ PRAGMA user_version=1;
  CREATE TABLE IF NOT EXISTS samples(id TEXT,t INTEGER,v REAL);
  CREATE INDEX IF NOT EXISTS by_series ON samples(id,t);
  CREATE INDEX IF NOT EXISTS by_time ON samples(t);
@@ -51,6 +55,7 @@ func compact(db *sql.DB, now time.Time) error {
 	}{
 		{`INSERT INTO buckets SELECT id,t/900000*900000,900000,min(v),max(v),sum(v),count(*) FROM samples WHERE t<? GROUP BY id,t/900000`, q},
 		{"DELETE FROM samples WHERE t<?", q},
+		{"DELETE FROM audit WHERE at<?", q},
 		{`CREATE TEMP TABLE hours AS SELECT id,t/3600000*3600000 AS ts,min(lo) AS lo,max(hi) AS hi,sum(total) AS total,sum(n) AS n FROM buckets WHERE width=900000 AND t<? GROUP BY id,t/3600000`, h},
 		{"DELETE FROM buckets WHERE width=900000 AND t<?", h},
 		{"INSERT INTO buckets SELECT id,ts,3600000,lo,hi,total,n FROM hours WHERE ts<?", h},

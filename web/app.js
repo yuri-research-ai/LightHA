@@ -80,11 +80,13 @@ function render(){
  $('.tabs').innerHTML=[6,24,168,720,0,8760,26280,35040].map(h=>`<button aria-pressed="${hours===h}" data-period="${h}">${periods[h]}</button>`).join('')+`<button data-range aria-pressed="${!!custom}">Свой период</button>`
  $('.grid').innerHTML=state.Cards.map(c=>`<div class="tile"><button class="sensor" aria-pressed="${selected.has(c.ID)}" data-select="${c.ID}">
  <span class="name"><span class="icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="${icons[c.Icon]||icons.bed}"/></svg></span>${escapeText(c.Name)}</span>
- <small class="${Date.now()-c.Updated>3600000?'stale':''}">${escapeText(age(c.Updated))}</small>
- <span class="val">${c.Setpoint?'<em>Сейчас</em>':''}${fmt(c.Value)}</span>${plot([{points:historyData[c.ID].Points,tone:"currentColor"}])}
+ <small class="${Date.now()-c.Updated>(c.FreshMinutes||30)*60000?'stale':''}">${escapeText(age(c.Updated))}</small>
+ <span class="val">${c.Setpoint?'<em>Сейчас</em>':''}${fmt(c.Value)}</span>${plot([{points:dayPoints(c),tone:"currentColor"}],false,Date.now()-86400000,Date.now())}
  ${c.Watts==null?'':'<span class="hum">'+c.Watts+' Вт</span>'}
  ${c.Humidity==null?'':'<span class="hum">Влажность '+c.Humidity+'%</span>'}</button>
- ${c.Power||c.Setpoint?`<div class="controls">${stepper(c)}${power(c)}</div>`:''}</div>`).join('')
+ ${tileSummary(c)}
+ ${c.Power||c.Setpoint?`<div class="controls">${stepper(c)}${c.Power?'<button class="more" data-device-menu="'+c.ID+'">'+(c.Icon==="boiler"?"Нагрев и таймер":"Управление")+' ↗</button>':""}${power(c)}</div>`:''}</div>`).join('')
+ rooms()
  detail()
 }
 const card=id=>state.Cards.find(c=>c.ID===id)
@@ -124,7 +126,7 @@ function detail(){
   const name=escapeText(d.Name)+(d.Setpoint?' · пол':' · реле')
   return `<div style="--tone:${d.tone}"><div class="row heating"><span class="key">${name}</span>${known?Math.floor(duration/3600000)+' ч '+Math.floor(duration/60000)%60+' мин':'Нет данных'}</div><div class="track">${bars}</div></div>`
  }).join('')
- const opened=$('details')?.open
+ const opened=$('.chart-bottom details')?.open
  const ticks=6
  const span=to-from
  const clock=new Intl.DateTimeFormat('ru',{hour:'2-digit',minute:'2-digit',second:span<360000?'2-digit':undefined})
@@ -153,13 +155,14 @@ function detail(){
  }
  journal.ontoggle=showJournal
  showJournal()
+ chartExtras(chosen,from,to)
  const tip=$('.tip')
  const caption=$('.cursor-time'),defaultCaption=caption.textContent
  const values=chosen.map(d=>document.querySelector('[data-series="'+d.ID+'"] b'))
  graph.onpointermove=graph.onpointerdown=e=>{
-  if(gesture)return
+  if(gesture||pinned)return
   const x=fraction(e.clientX)
-  const t=from+x*(to-from)
+  const t=from+x*(to-from);cursor=Math.round(t)
   tip.style.cssText='display:block;left:'+100*x+'%'
   caption.textContent=full(t)
   tip.firstChild.hidden=true
@@ -176,7 +179,7 @@ function detail(){
   })
  }
  graph.onpointerleave=e=>{
-  if(e.pointerType==='touch')return
+  if(e.pointerType==='touch'||pinned)return
   tip.style.display='none'
   caption.textContent=defaultCaption
   chosen.forEach((d,i)=>values[i].textContent=fmt(d.points.at(-1)?.[1]))
@@ -226,7 +229,7 @@ async function refresh(){
   }))
   if(key!==version)return
   if(cachedPeriod!==key)zoom=null
-  state=next;from=start;to=end;historyData=data
+  state=next;from=start;to=end;historyData=data;loadDay()
   cachedPeriod=key;if(reload)loadedAt=Date.now()
   if(!selected.size){
    try{selected=new Set(JSON.parse(localStorage.getItem('chart')||'[]').filter(id=>card(id)))}catch{}
@@ -306,7 +309,7 @@ function openRange(){
 function changePeriod(preset,range){
  hours=preset
  custom=range
- zoom=gesture=null
+ zoom=gesture=null;pinned=compareAt=cursor=0
  version++
  refresh()
 }

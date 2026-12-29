@@ -14,7 +14,7 @@ import (
 // Read just the retained directory; never publish or open the application DB.
 func inspectDevices() {
 	prefix := strings.Trim(env("MQTT_BASE", "zigbee2mqtt"), "/")
-	opts := mqtt.NewClientOptions().AddBroker(env("MQTT_URL", "tcp://broker:1883")).SetClientID(fmt.Sprintf("lha-scan-%d", time.Now().Unix())).SetUsername(os.Getenv("MQTT_USER")).SetPassword(os.Getenv("MQTT_PASSWORD")).SetAutoReconnect(false)
+	opts := mqtt.NewClientOptions().AddBroker(env("MQTT_URL", "tcp://broker:1883")).SetClientID(fmt.Sprintf("lha-scan-%d", time.Now().Unix())).SetUsername(os.Getenv("MQTT_USER")).SetPassword(secret("MQTT_PASSWORD")).SetAutoReconnect(false)
 	c := mqtt.NewClient(opts)
 	token := c.Connect()
 	if !token.WaitTimeout(10*time.Second) || token.Error() != nil {

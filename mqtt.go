@@ -14,11 +14,16 @@ import (
 )
 
 type Config struct {
+	Room                                                                                           string
+	Order, FreshMinutes                                                                            int
+	RatedWatts                                                                                     float64
+	AlertMin, AlertMax                                                                             *float64
 	ID, Name, Icon, Sensor, Control, Temperature, Power, On, Off, Setpoint, Running, Heating, Idle string
 	WattProperty                                                                                   string
 	Min, Max, Step                                                                                 float64
 }
 type Card struct {
+	HumidityAt int64
 	Config
 	Value, Humidity, Target, Watts              *float64
 	WattTime                                    int64
@@ -41,9 +46,13 @@ type feature struct {
 type device struct {
 	Name       string `json:"friendly_name"`
 	IEEE       string `json:"ieee_address"`
-	Definition struct{ Exposes []feature }
+	Definition struct {
+		Exposes       []feature
+		Model, Vendor string
+	}
 }
 type app struct {
+	ops                            operations
 	rules                          *engine
 	mu                             sync.Mutex
 	db                             *sql.DB
@@ -61,6 +70,7 @@ type app struct {
 func (a *app) notify() { close(a.changed); a.changed = make(chan struct{}) }
 
 func (a *app) discover(devs []device) {
+	a.ops.devices = devs
 	byName := map[string]device{}
 	for _, d := range devs {
 		if d.Name == "" || strings.ContainsAny(d.Name, "+#") {
@@ -142,6 +152,10 @@ func has(values []string, s string) bool {
 }
 
 func (a *app) gap(c *Card, at int64) {
+	c.HumidityAt = 0
+	if err := eventDB(a.db, c.ID+":relay", at, -1); err != nil {
+		log.Print(err)
+	}
 	c.powerTime = 0
 	c.WattTime = 0
 	c.Watts = nil
@@ -168,6 +182,7 @@ func eventDB(db *sql.DB, id string, at int64, v int) error {
 func (a *app) disconnect() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.audit(time.Now().UnixMilli(), "", "Система", "MQTT отключён", false)
 	a.connected = false
 	a.bridge = false
 	a.inventory = false
@@ -234,6 +249,7 @@ func (a *app) ingest(topic string, payload []byte, retained bool, now int64) err
 	}
 	if topic == "bridge/state" {
 		a.bridge = data["state"] == "online"
+		a.audit(now, "", "Zigbee2MQTT", fmt.Sprint(data["state"]), a.bridge)
 		if !a.bridge {
 			for _, c := range a.cards {
 				c.tempLive = 0
@@ -243,6 +259,7 @@ func (a *app) ingest(topic string, payload []byte, retained bool, now int64) err
 		a.notify()
 		return nil
 	}
+	a.observe(topic, data, now, retained)
 	for _, c := range a.cards {
 		if topic == c.sensor+"/availability" || topic == c.control+"/availability" {
 			down := data["state"] == "offline"
@@ -250,6 +267,7 @@ func (a *app) ingest(topic string, payload []byte, retained bool, now int64) err
 				c.offline = down
 				if down {
 					c.tempLive = 0
+					c.HumidityAt = 0
 				}
 			}
 			if topic == c.control+"/availability" {
@@ -289,8 +307,23 @@ func (a *app) ingest(topic string, payload []byte, retained bool, now int64) err
 					next.Updated = 0
 				}
 			}
+			if v, ok := data[c.Temperature].(float64); ok && (v < -80 || v > 150) {
+				delete(data, c.Temperature)
+				next.tempLive = 0
+				next.Updated = 0
+				next.Value = nil
+			}
 			put(c.Temperature, "", &next.Value)
-			put("humidity", ":humidity", &next.Humidity)
+			if raw, exists := data["humidity"]; exists {
+				next.HumidityAt = 0
+				next.Humidity = nil
+				if h, ok := raw.(float64); ok && h >= 0 && h <= 100 {
+					put("humidity", ":humidity", &next.Humidity)
+					if !retained {
+						next.HumidityAt = now
+					}
+				}
+			}
 			if _, ok := data[c.Temperature].(float64); ok && !retained {
 				next.Updated = now
 				next.tempLive = now
@@ -307,13 +340,20 @@ func (a *app) ingest(topic string, payload []byte, retained bool, now int64) err
 					next.powerTime = 0
 					next.switched = 0
 				} else {
-					if c.Enabled == nil || *c.Enabled != *b || !fresh(c.powerTime, now) {
+					if c.Enabled == nil || *c.Enabled != *b || !c.fresh(c.powerTime, now) {
 						next.switched = now
 						next.Watts = nil
 						next.WattTime = 0
 						next.wattsChanged = 0
 					}
 					next.powerTime = now
+					if err == nil {
+						v := 0
+						if *b {
+							v = 1
+						}
+						err = recordActivity(tx, c.ID+":relay", now, v)
+					}
 				}
 				next.Enabled = b
 			}
@@ -328,7 +368,7 @@ func (a *app) ingest(topic string, payload []byte, retained bool, now int64) err
 					next.WattTime = 0
 					next.wattsChanged = 0
 				} else {
-					if next.Watts == nil || *next.Watts != watts || !fresh(next.WattTime, now) {
+					if next.Watts == nil || *next.Watts != watts || !next.fresh(next.WattTime, now) {
 						next.wattsChanged = now
 					}
 					put(field, ":power_w", &next.Watts)
@@ -359,6 +399,9 @@ func (a *app) ingest(topic string, payload []byte, retained bool, now int64) err
 		if err = tx.Commit(); err != nil {
 			return err
 		}
+		if !retained && c.Enabled != nil && next.Enabled != nil && *c.Enabled != *next.Enabled && a.pending[c.ID] == nil {
+			a.audit(now, c.ID, "Внешнее", relayState(*next.Enabled), true)
+		}
 		*c = next
 		if ack := a.pending[c.ID]; ack != nil && !retained && topic == c.control {
 			for _, k := range []string{c.Power, c.Setpoint} {
@@ -376,7 +419,7 @@ func (a *app) ingest(topic string, payload []byte, retained bool, now int64) err
 }
 
 func (a *app) startMQTT() {
-	opts := mqtt.NewClientOptions().AddBroker(env("MQTT_URL", "tcp://broker:1883")).SetClientID(env("MQTT_CLIENT_ID", "lightha")).SetUsername(os.Getenv("MQTT_USER")).SetPassword(os.Getenv("MQTT_PASSWORD")).SetAutoReconnect(true).SetConnectRetry(true).SetMaxReconnectInterval(20 * time.Second)
+	opts := mqtt.NewClientOptions().AddBroker(env("MQTT_URL", "tcp://broker:1883")).SetClientID(env("MQTT_CLIENT_ID", "lightha")).SetUsername(os.Getenv("MQTT_USER")).SetPassword(secret("MQTT_PASSWORD")).SetAutoReconnect(true).SetConnectRetry(true).SetMaxReconnectInterval(20 * time.Second)
 	opts.SetConnectionLostHandler(func(_ mqtt.Client, err error) { log.Printf("MQTT disconnected: %v", err); a.disconnect() })
 	opts.SetDefaultPublishHandler(func(_ mqtt.Client, msg mqtt.Message) {
 		name := strings.TrimPrefix(msg.Topic(), a.prefix+"/")
@@ -393,6 +436,7 @@ func (a *app) startMQTT() {
 			log.Fatal("MQTT subscription failed")
 		}
 		a.mu.Lock()
+		a.audit(time.Now().UnixMilli(), "", "Система", "MQTT подключён", true)
 		a.connected = true
 		a.notify()
 		a.mu.Unlock()

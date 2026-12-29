@@ -10,7 +10,19 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+type extraAction struct {
+	Device string
+	Power  *bool
+}
 type ruleConfig struct {
+	Days                   []int
+	Windows                []struct{ Start, End string }
+	Priority, Retries      int
+	Timeout, Cooldown      time.Duration
+	DailyLimit             int `yaml:"daily_limit"`
+	Any, Learn, Protective bool
+	Additional             []extraAction
+
 	Name          string
 	Type          string
 	DryRun        bool           `yaml:"dry_run"`
@@ -30,13 +42,14 @@ type ruleConfig struct {
 }
 
 type condition struct {
-	Device string
-	Sensor string
-	Metric string
-	Below  *float64
-	Equals *float64
-	Power  *bool
-	For    time.Duration
+	Device     string
+	Sensor     string
+	Metric     string
+	Below      *float64
+	Hysteresis float64
+	Equals     *float64
+	Power      *bool
+	For        time.Duration
 }
 
 func decodeConfig(body string, devices map[string]string) (ruleConfig, error) {
@@ -56,6 +69,29 @@ func clockOK(v string) bool {
 	return len(v) == 5 && err == nil
 }
 func (r ruleConfig) validate(devices map[string]string) error {
+	if r.Priority < 0 || r.Retries < 0 || r.Retries > 2 || r.Timeout < 0 || r.Timeout > 30*time.Second || r.Timeout > 0 && r.Timeout < time.Second || r.Cooldown < 0 || r.DailyLimit < 0 || len(r.Additional) > 5 {
+		return fmt.Errorf("неверные ограничения правила")
+	}
+	if r.Learn && r.Type != "heat_by_time" || r.Protective && (r.Action == nil || r.Action.Power == nil || *r.Action.Power || len(r.Additional) > 0) {
+		return fmt.Errorf("learn только для нагрева, protective только для отключения")
+	}
+	for _, day := range r.Days {
+		if day < 1 || day > 7 {
+			return fmt.Errorf("days от 1 до 7")
+		}
+	}
+	for _, w := range r.Windows {
+		if !clockOK(w.Start) || !clockOK(w.End) || w.Start >= w.End {
+			return fmt.Errorf("некорректное окно активности")
+		}
+	}
+	used := map[string]bool{r.destination(): true}
+	for _, act := range r.Additional {
+		if devices[act.Device] == "" || act.Power == nil || used[act.Device] {
+			return fmt.Errorf("проверьте additional")
+		}
+		used[act.Device] = true
+	}
 	if v := r.CheckInterval; v != nil && (r.Type != "state" || *v < time.Second || *v%time.Second != 0) {
 		return fmt.Errorf("check_interval допустим только для state и должен составлять целое число секунд от 1s")
 	}
@@ -104,14 +140,14 @@ func (r ruleConfig) validate(devices map[string]string) error {
 		for i, q := range r.Conditions {
 			ok := false
 			switch q.Metric {
-			case "temperature":
+			case "temperature", "humidity":
 				ok = q.Sensor != "" && q.Device == "" && q.Below != nil && !math.IsNaN(*q.Below) && !math.IsInf(*q.Below, 0) && q.For == 0 && q.Power == nil && q.Equals == nil
 			case "power_w":
 				ok = q.Device != "" && q.Sensor == "" && q.Equals != nil && *q.Equals >= 0 && !math.IsInf(*q.Equals, 0) && q.Power == nil && q.Below == nil
 			case "":
 				ok = q.Device != "" && q.Sensor == "" && q.Power != nil && q.Equals == nil && q.Below == nil
 			}
-			if !ok || q.For < 0 {
+			if !ok || q.For < 0 || q.Hysteresis < 0 || math.IsNaN(q.Hysteresis) || math.IsInf(q.Hysteresis, 0) || q.Hysteresis > 0 && (q.Below == nil || r.Type != "state") {
 				return fmt.Errorf("условие %d: проверьте metric, значение и for", i+1)
 			}
 			if devices[q.id()] == "" {
@@ -146,7 +182,11 @@ func powerWord(v bool) string {
 func (r ruleConfig) describe(names map[string]string) (string, string) {
 	name := names[r.destination()]
 	if r.Type == "heat_by_time" {
-		return "Ежедневно · расчёт в " + r.Calculate, fmt.Sprintf("%s · нагреть до %g °C к %s · %g мин/°C", name, r.Target, r.Ready, r.Minutes)
+		action := fmt.Sprintf("%s · нагреть до %g °C к %s · %g мин/°C", name, r.Target, r.Ready, r.Minutes)
+		for _, x := range r.Additional {
+			action += " · " + powerWord(*x.Power) + " " + names[x.Device]
+		}
+		return "Ежедневно · расчёт в " + r.Calculate, action
 	}
 	when := "По состоянию"
 	if d := r.CheckInterval; d != nil {
@@ -167,8 +207,15 @@ func (r ruleConfig) describe(names map[string]string) (string, string) {
 	for _, q := range r.Conditions {
 		text := names[q.id()] + " "
 		switch q.Metric {
-		case "temperature":
-			text += fmt.Sprintf("< %g °C", *q.Below)
+		case "temperature", "humidity":
+			unit := "°C"
+			if q.Metric == "humidity" {
+				unit = "%"
+			}
+			text += fmt.Sprintf("< %g %s", *q.Below, unit)
+			if q.Hysteresis > 0 {
+				text += fmt.Sprintf(" (гистерезис %g)", q.Hysteresis)
+			}
 		case "power_w":
 			text += fmt.Sprintf("= %g Вт", *q.Equals)
 		default:
@@ -189,7 +236,34 @@ func (r ruleConfig) describe(names map[string]string) (string, string) {
 	}
 	action := powerWord(r.on()) + " · " + name
 	if len(parts) > 0 {
-		action = strings.Join(parts, " и ") + " → " + action
+		join := " и "
+		if r.Any {
+			join = " или "
+		}
+		action = strings.Join(parts, join) + " → " + action
+	}
+	for _, x := range r.Additional {
+		action += " · " + powerWord(*x.Power) + " " + names[x.Device]
 	}
 	return when, action
+}
+
+func (c ruleConfig) calendar(label string) string {
+	if len(c.Days) > 0 {
+		var days []string
+		for _, day := range c.Days {
+			days = append(days, []string{"", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"}[day])
+		}
+		label = strings.Join(days, ", ") + " · " + strings.TrimPrefix(label, "Ежедневно · ")
+	}
+	for _, w := range c.Windows {
+		label += " · " + w.Start + "–" + w.End
+	}
+	if c.Learn {
+		label += " · авторасчёт"
+	}
+	if c.Protective {
+		label += " · защитное отключение"
+	}
+	return label
 }

@@ -205,19 +205,22 @@ main{width:96%}.tile{padding-inline:6px}.grid{gap:6px}.name{font-size:14px;gap:4
 .problem{white-space:pre-line;color:#a02921;margin-bottom:10px}
 @media(max-width:700px){.rule{padding:12px 14px}.rule h2{font-size:16px}.rule p{font-size:14px}.rule .power span{display:none}#rules h1{font-size:26px}}
 </style>
+<link rel="stylesheet" href="/extra.css">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#507540">
 <main>
 <header><div class="logo"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M3 15 16 3 29 15V28H3Z M10 21v-4m6 4v-9m6 9v-6"/></svg>LightHA</div><div class="stamp">Подключение…</div></header>
-<nav id="nav" hidden><button id="overview-tab" aria-pressed="true">Обзор</button><button id="rules-tab" aria-pressed="false">Автоматизации</button></nav>
+<nav id="nav" hidden><button id="overview-tab" aria-pressed="true">Обзор</button><button id="rules-tab" aria-pressed="false">Автоматизации</button><button data-view="energy">Энергия</button><button data-view="devices">Устройства</button><button data-view="system">Система</button><button id="theme" aria-label="Тема">◐</button></nav>
 <section id="overview">
 <div class="row intro"><h1>Климат дома</h1><div class="tabs" aria-label="Период"></div></div>
-<div class="layout"><div class="grid"></div><section class="panel" id="history">
-<div class="chart-top"></div><div class="graph"></div><div class="chart-bottom"></div>
+<div id="room-list" class="tools"></div><div class="layout"><div class="grid"></div><section class="panel" id="history">
+<div class="tools" id="chart-tools"></div><div class="chart-top"></div><div class="graph"></div><div class="chart-bottom"></div><div id="layers"></div>
 </section></div>
 </section>
-<section id="rules" hidden>
+<section id="extra" hidden></section><dialog id="sheet"><div class="row"><h2></h2><button id="close-sheet" aria-label="Закрыть">×</button></div><div id="sheet-body"></div></dialog><section id="rules" hidden>
 <h1>Автоматизации</h1>
 <p id="rules-summary"></p><p id="rules-error" class="problem" role="alert"></p>
-<div id="rule-list"></div>
+<div class="tools"><select id="outcome"><option value="">Весь журнал</option><option value="yes">Сработала</option><option value="no">Не сработала</option><option value="error">Ошибки</option></select><input id="journal-date" type="date" aria-label="Дата журнала"></div><div id="rule-list"></div>
 </section>
 <dialog id="dates" aria-labelledby="range-title">
  <form id="date-form">
@@ -229,4 +232,4 @@ main{width:96%}.tile{padding-inline:6px}.grid{gap:6px}.name{font-size:14px;gap:4
   <div class="actions"><button type="button" id="cancel-range">Отмена</button><button type="submit">Применить</button></div>
  </form>
 </dialog>
-<footer></footer><div id="notice" role="status"></div><script src="/app.js"></script><script src="/automations.js"></script></main></html>
+<footer></footer><div id="notice" role="status"></div><script src="/app.js"></script><script src="/automations.js"></script><script src="/extra.js"></script><script src="/charts.js"></script></main></html>

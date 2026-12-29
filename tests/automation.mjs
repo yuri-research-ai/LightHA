@@ -15,6 +15,7 @@ fs.writeFileSync(dir+'/override.yaml',`services:
   app:
     image: lightha-demo-app:latest
     environment:
+      AUTO_BACKUP: "1"
       HOME_TZ: ${timezone}
     ports: !override ["127.0.0.1::8080"]
     volumes:
@@ -84,6 +85,10 @@ try{
  assert.ok(!(await rule('bad')).Valid)
  assert.equal((await rule('check')).Error,'')
  console.log('minute reload isolated invalid files')
+ await until(async()=>!!(await get('system')).Backup,30000)
+ const info=await get('system')
+ assert.match(info.Backup,/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/)
+ assert.equal(info.Integrity,'ok')
  await until(async()=> (await rule('history')).Runs?.[0]?.Seq>=33,45000)
  const first=await rule('history')
  console.log('journal page',first.Runs[0].Seq,first.Runs.at(-1).Seq,first.HasMore)
@@ -105,6 +110,19 @@ try{
  await until(async()=>!(await rule('evening')).Error,75000)
  assert.equal(await rule('bad'),undefined)
  assert.match((await rule('evening')).Schedule,/19:00/)
+ await toggle('evening',false)
+ await toggle('check',false)
+ await toggle('history',false)
+ await post('manage',{ID:'boiler',Op:'timer',Minutes:30})
+ assert.ok((await get('state')).Overrides.boiler.Stop>Date.now())
+ await post('manage',{ID:'boiler',Op:'resume'})
+ assert.equal((await get('state')).Overrides.boiler.Stop,0)
+ await post('manage',{ID:'boiler',Op:'hold',Minutes:60})
+ assert.ok((await get('state')).Overrides.boiler.Until>Date.now())
+ await post('manage',{ID:'boiler',Op:'resume'})
+ await post('manage',{ID:'boiler-off.yaml',Op:'pause',Minutes:60})
+ assert.ok((await rule('off')).Pause>Date.now())
+ assert.ok((await get('log')).some(x=>x.Source==='Таймер'&&x.OK))
  console.log('restart, last valid config, hot repair and removal OK')
 }catch(err){
  console.error(docker('logs','--tail','20','app'))

@@ -29,18 +29,23 @@ func elapsed(ms int64) string {
 
 func reading(metric string, c Card, at int64) (string, string) {
 	switch metric {
+	case "humidity":
+		if c.offline || c.Humidity == nil || !c.fresh(c.HumidityAt, at) {
+			return "Влажность неизвестна", "Нет свежей влажности"
+		}
+		return fmt.Sprintf("%g %%", *c.Humidity), ""
 	case "temperature":
-		if c.offline || c.Value == nil || !fresh(c.tempLive, at) {
+		if c.offline || c.Value == nil || !c.fresh(c.tempLive, at) {
 			return "Температура неизвестна", "Нет свежей температуры"
 		}
 		return fmt.Sprintf("%g °C", *c.Value), ""
 	case "power_w":
-		if c.controlOffline || c.Watts == nil || !fresh(c.WattTime, at) {
+		if c.controlOffline || c.Watts == nil || !c.fresh(c.WattTime, at) {
 			return "Мощность неизвестна", "Нет свежей мощности"
 		}
 		return fmt.Sprintf("%g Вт", *c.Watts), ""
 	default:
-		if c.controlOffline || c.Enabled == nil || !fresh(c.powerTime, at) {
+		if c.controlOffline || c.Enabled == nil || !c.fresh(c.powerTime, at) {
 			return "Состояние реле неизвестно", "Нет состояния реле"
 		}
 		return "Реле " + relayState(*c.Enabled), ""
@@ -51,6 +56,10 @@ func reading(metric string, c Card, at int64) (string, string) {
 func (q condition) unmet(c Card, at int64) string {
 	label, since := "Реле", c.switched
 	switch q.Metric {
+	case "humidity":
+		if *c.Humidity >= *q.Below {
+			return fmt.Sprintf("Нужна влажность ниже %g %%", *q.Below)
+		}
 	case "temperature":
 		if *c.Value >= *q.Below {
 			return fmt.Sprintf("Нужна температура ниже %g °C", *q.Below)
@@ -100,6 +109,9 @@ func (r *rule) beginCheck(at int64, cards map[string]Card) {
 		add(q.id(), q.Metric, q.For > 0)
 	}
 	add(r.cfg.destination(), "", false)
+	for _, act := range r.cfg.Additional {
+		add(act.Device, "", false)
+	}
 }
 
 func (r *rule) waiting(reason string) {
