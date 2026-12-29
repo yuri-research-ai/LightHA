@@ -15,16 +15,19 @@ import (
 
 type Config struct {
 	ID, Name, Icon, Sensor, Control, Temperature, Power, On, Off, Setpoint, Running, Heating, Idle string
+	WattProperty                                                                                   string
 	Min, Max, Step                                                                                 float64
 }
 type Card struct {
 	Config
-	Value, Humidity, Target *float64
-	Enabled, Active         *bool
-	Updated                 int64
-	CanPower, CanSet        bool
-	sensor, control         string
-	offline, controlOffline bool
+	Value, Humidity, Target, Watts              *float64
+	WattTime                                    int64
+	tempLive, powerTime, switched, wattsChanged int64
+	Enabled, Active                             *bool
+	Updated                                     int64
+	CanPower, CanSet                            bool
+	sensor, control                             string
+	offline, controlOffline                     bool
 }
 type feature struct {
 	Property string
@@ -41,6 +44,7 @@ type device struct {
 	Definition struct{ Exposes []feature }
 }
 type app struct {
+	rules                          *engine
 	mu                             sync.Mutex
 	db                             *sql.DB
 	cards                          []*Card
@@ -74,6 +78,7 @@ func (a *app) discover(devs []device) {
 		}
 		src, ctrl := byName[cfg.Sensor], byName[cfg.Control]
 		if c.control != "" && c.control != ctrl.Name {
+			c.tempLive = 0
 			a.gap(c, time.Now().UnixMilli())
 		}
 		c.sensor, c.control = src.Name, ctrl.Name
@@ -137,6 +142,11 @@ func has(values []string, s string) bool {
 }
 
 func (a *app) gap(c *Card, at int64) {
+	c.powerTime = 0
+	c.WattTime = 0
+	c.Watts = nil
+	c.switched = 0
+	c.wattsChanged = 0
 	c.Enabled = nil
 	c.Active = nil
 	c.Target = nil
@@ -163,6 +173,7 @@ func (a *app) disconnect() {
 	a.inventory = false
 	a.retained = nil
 	for _, c := range a.cards {
+		c.tempLive = 0
 		a.gap(c, time.Now().UnixMilli())
 		c.CanPower = false
 		c.CanSet = false
@@ -225,6 +236,7 @@ func (a *app) ingest(topic string, payload []byte, retained bool, now int64) err
 		a.bridge = data["state"] == "online"
 		if !a.bridge {
 			for _, c := range a.cards {
+				c.tempLive = 0
 				a.gap(c, now)
 			}
 		}
@@ -236,6 +248,9 @@ func (a *app) ingest(topic string, payload []byte, retained bool, now int64) err
 			down := data["state"] == "offline"
 			if topic == c.sensor+"/availability" {
 				c.offline = down
+				if down {
+					c.tempLive = 0
+				}
 			}
 			if topic == c.control+"/availability" {
 				c.controlOffline = down
@@ -267,10 +282,18 @@ func (a *app) ingest(topic string, payload []byte, retained bool, now int64) err
 			if retained {
 				next.Updated = 0
 			}
+			if v, exists := data[c.Temperature]; exists {
+				if _, ok := v.(float64); !ok || retained {
+					next.Value = nil
+					next.tempLive = 0
+					next.Updated = 0
+				}
+			}
 			put(c.Temperature, "", &next.Value)
 			put("humidity", ":humidity", &next.Humidity)
 			if _, ok := data[c.Temperature].(float64); ok && !retained {
 				next.Updated = now
+				next.tempLive = now
 				next.offline = false
 			}
 		}
@@ -278,8 +301,39 @@ func (a *app) ingest(topic string, payload []byte, retained bool, now int64) err
 			if c.Setpoint != "" {
 				put(c.Setpoint, ":target", &next.Target)
 			}
-			if b := boolean(data[c.Power], c.On, c.Off); b != nil {
+			if _, ok := data[c.Power]; ok {
+				b := boolean(data[c.Power], c.On, c.Off)
+				if retained || b == nil {
+					next.powerTime = 0
+					next.switched = 0
+				} else {
+					if c.Enabled == nil || *c.Enabled != *b || !fresh(c.powerTime, now) {
+						next.switched = now
+						next.Watts = nil
+						next.WattTime = 0
+						next.wattsChanged = 0
+					}
+					next.powerTime = now
+				}
 				next.Enabled = b
+			}
+			field := c.WattProperty
+			if field == "" {
+				field = "power"
+			}
+			if raw, exists := data[field]; exists {
+				watts, ok := raw.(float64)
+				if !ok || retained || watts < 0 {
+					next.Watts = nil
+					next.WattTime = 0
+					next.wattsChanged = 0
+				} else {
+					if next.Watts == nil || *next.Watts != watts || !fresh(next.WattTime, now) {
+						next.wattsChanged = now
+					}
+					put(field, ":power_w", &next.Watts)
+					next.WattTime = now
+				}
 			}
 			active := boolean(data[c.Running], c.Heating, c.Idle)
 			if c.Running == "" {

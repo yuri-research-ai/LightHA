@@ -174,13 +174,38 @@ main{width:96%}.tile{padding-inline:6px}.grid{gap:6px}.name{font-size:14px;gap:4
  .zoom-buttons button{flex:1}
  .cursor-time{font-size:12px;min-height:30px}
 }
+
+[hidden]{display:none!important}
+#nav{display:flex;gap:8px;margin-bottom:24px}
+#nav button{padding:10px 16px;border-radius:12px;color:var(--muted)}
+#nav [aria-pressed=true]{background:var(--ink);color:var(--card)}
+#rules{max-width:860px;margin:auto}
+#rules-summary{margin:10px 0 22px;color:var(--muted)}
+.rule{border-radius:20px;background:var(--card);border:1px solid var(--line);padding:16px 24px;margin:12px 0;overflow-wrap:anywhere}
+.rule.active{background:#e1efd1;border-color:#bad29e}
+.rule.invalid{background:#ffebe7;border-color:#dc837b}
+.rule .power{width:auto;flex:none}
+.rule .when{font-weight:550;margin:8px 0}
+.rule-state,.rule .last,.rule .failure{font-size:14px;color:var(--muted);margin:10px 0}
+.rule .failure{color:#a44000}
+.rule summary{padding-top:10px;margin-top:12px;font-size:13px;color:var(--muted)}
+.problem{white-space:pre-line;color:#a02921;margin-bottom:10px}
+@media(max-width:700px){.rule{padding:12px 14px}.rule h2{font-size:16px}.rule p{font-size:14px}.rule .power span{display:none}#rules h1{font-size:26px}}
 </style>
 <main>
 <header><div class="logo"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M3 15 16 3 29 15V28H3Z M10 21v-4m6 4v-9m6 9v-6"/></svg>LightHA</div><div class="stamp">Подключение…</div></header>
+<nav id="nav" hidden><button id="overview-tab" aria-pressed="true">Обзор</button><button id="rules-tab" aria-pressed="false">Автоматизации</button></nav>
+<section id="overview">
 <div class="row intro"><h1>Климат дома</h1><div class="tabs" aria-label="Период"></div></div>
 <div class="layout"><div class="grid"></div><section class="panel" id="history">
 <div class="chart-top"></div><div class="graph"></div><div class="chart-bottom"></div>
 </section></div>
+</section>
+<section id="rules" hidden>
+<h1>Автоматизации</h1>
+<p id="rules-summary"></p><p id="rules-error" class="problem" role="alert"></p>
+<div id="rule-list"></div>
+</section>
 <dialog id="dates" aria-labelledby="range-title">
  <form id="date-form">
   <h2 id="range-title">Свой период</h2>
@@ -191,4 +216,4 @@ main{width:96%}.tile{padding-inline:6px}.grid{gap:6px}.name{font-size:14px;gap:4
   <div class="actions"><button type="button" id="cancel-range">Отмена</button><button type="submit">Применить</button></div>
  </form>
 </dialog>
-<footer></footer><div id="notice" role="status"></div><script src="/app.js"></script></main></html>
+<footer></footer><div id="notice" role="status"></div><script src="/app.js"></script><script src="/automations.js"></script></main></html>

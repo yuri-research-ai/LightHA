@@ -72,6 +72,7 @@ function stepper(c){
  <button aria-label="Повысить температуру · ${escapeText(c.Name)}" data-id="${c.ID}" data-step="1" ${disabled||c.Target>=c.Max?'disabled':''}>+</button></div>`
 }
 function render(){
+ updateTabs()
  const label=state.Online?(state.Writable?'В сети':'Только чтение'):'Нет связи с MQTT'
  $('.stamp').textContent=(state.Demo?'Демо · ':'')+label
  $('.stamp').classList.toggle('down',!state.Online)
@@ -81,6 +82,7 @@ function render(){
  <span class="name"><span class="icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="${icons[c.Icon]||icons.bed}"/></svg></span>${escapeText(c.Name)}</span>
  <small class="${Date.now()-c.Updated>3600000?'stale':''}">${escapeText(age(c.Updated))}</small>
  <span class="val">${c.Setpoint?'<em>Сейчас</em>':''}${fmt(c.Value)}</span>${plot([{points:historyData[c.ID].Points,tone:"currentColor"}])}
+ ${c.Watts==null?'':'<span class="hum">'+c.Watts+' Вт</span>'}
  ${c.Humidity==null?'':'<span class="hum">Влажность '+c.Humidity+'%</span>'}</button>
  ${c.Power||c.Setpoint?`<div class="controls">${stepper(c)}${power(c)}</div>`:''}</div>`).join('')
  detail()
@@ -370,7 +372,7 @@ graph.addEventListener('touchend',()=>{gesture=null})
 graph.addEventListener('touchcancel',()=>{gesture=null})
 
 const stream=new EventSource('/api/events')
-stream.onmessage=refresh
+stream.onmessage=()=>{if(document.readyState!=='loading')refresh()}
 stream.onerror=()=>{if(state){state.Writable=false;state.Online=false;render()}}
 setInterval(refresh,30000)
-refresh()
+window.addEventListener('DOMContentLoaded',refresh)

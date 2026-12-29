@@ -28,6 +28,22 @@ async function until(expression){
 await until('window.document.querySelectorAll(".tile").length===9 && state.Writable && card("living1").Target!=null')
 assert.ok(await run('state.Demo && state.Writable'))
 const click=selector=>run(`document.querySelector('${selector}').click()`)
+await click('#rules-tab')
+await until('document.querySelectorAll(".rule").length===3')
+const toggle='[data-rule="boiler-check.yaml"]'
+const original=await run(`document.querySelector('${toggle}').ariaChecked`)
+await click(toggle)
+await until(`document.querySelector('${toggle}').ariaChecked!=='${original}'`)
+for(const width of [320,390,1280]){
+ await c('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false})
+ assert.equal(await run('document.body.scrollWidth'),width)
+ const height=await run('Math.ceil(document.querySelector("main").getBoundingClientRect().bottom)')
+ const img=await c('Page.captureScreenshot',{captureBeyondViewport:true,clip:{x:0,y:0,width,height,scale:1}})
+ fs.writeFileSync('.tmp/rules-'+width+'.png',Buffer.from(img.data,'base64'))
+}
+await click(toggle)
+await until(`document.querySelector('${toggle}').ariaChecked==='${original}'`)
+await click('#overview-tab')
 const lines=()=>run('document.querySelectorAll(".graph .series").length')
 await click('[data-select="air"]')
 await click('[data-series="living1"]')
@@ -51,7 +67,8 @@ if([390,1280].includes(width)){
 const img=await c('Page.captureScreenshot',{captureBeyondViewport:true,clip:{x:0,y:0,width,height,scale:1}})
 fs.writeFileSync('.tmp/'+width+'.png',Buffer.from(img.data,'base64'))
 }}
-await run('const g=document.querySelector(".graph");g.dispatchEvent(new PointerEvent("pointermove",{clientX:g.getBoundingClientRect().left+g.clientWidth/2}))')
+// The host can sleep overnight. Check the latest readings, not a possible gap.
+await run('const g=document.querySelector(".graph");g.dispatchEvent(new PointerEvent("pointermove",{clientX:g.getBoundingClientRect().right-1}))')
 assert.equal(await run('[...document.querySelectorAll(".legend b")].filter(b=>b.textContent.includes("°")).length'),9)
 async function graphCenter(){
  await run('graph.scrollIntoView({block:"center",behavior:"instant"})')

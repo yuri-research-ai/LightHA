@@ -1,0 +1,486 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"log"
+	"math"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Runtime state and the last usable definition are committed together.
+type savedRule struct {
+	Source  string
+	Enabled bool
+	Done    string
+	Planned int64
+	Latched bool
+	Runs    []runEntry
+}
+type runEntry struct {
+	At      int64
+	Message string
+	Failed  bool
+}
+type rule struct {
+	savedRule
+	cfg     ruleConfig
+	problem string
+	status  string
+}
+type engine struct {
+	mu      sync.Mutex
+	app     *app
+	dir     string
+	loc     *time.Location
+	dry     bool
+	rules   map[string]*rule
+	names   map[string]string
+	problem string
+}
+
+func newEngine(a *app, dir, timezone string, dry bool) (*engine, error) {
+	loc, err := time.LoadLocation(timezone)
+	if err != nil {
+		return nil, err
+	}
+	_, err = a.db.Exec("CREATE TABLE IF NOT EXISTS automations(id TEXT PRIMARY KEY, state BLOB NOT NULL)")
+	if err != nil {
+		return nil, err
+	}
+	e := &engine{app: a, dir: dir, loc: loc, dry: dry, rules: map[string]*rule{}, names: map[string]string{}}
+	for _, c := range a.cards {
+		e.names[c.ID] = c.Name
+	}
+	e.reload()
+	return e, nil
+}
+
+func (e *engine) save(id string, r *rule) error {
+	body, err := json.Marshal(r.savedRule)
+	if err != nil {
+		return err
+	}
+	_, err = e.app.db.Exec("INSERT OR REPLACE INTO automations VALUES(?,?)", id, body)
+	return err
+}
+func (e *engine) load(id string) (*rule, error) {
+	r := new(rule)
+	var b []byte
+	err := e.app.db.QueryRow("SELECT state FROM automations WHERE id=?", id).Scan(&b)
+	if err == sql.ErrNoRows {
+		return r, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err = json.Unmarshal(b, &r.savedRule); err != nil {
+		return nil, err
+	}
+	if r.Source != "" {
+		r.cfg, err = decodeConfig(r.Source, e.names)
+		if err != nil {
+			r.savedRule = savedRule{}
+			r.cfg = ruleConfig{}
+		}
+	}
+	return r, nil
+}
+func (e *engine) signal() {
+	e.app.mu.Lock()
+	e.app.notify()
+	e.app.mu.Unlock()
+}
+func (e *engine) reload() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	files, err := os.ReadDir(e.dir)
+	if err != nil {
+		e.problem = err.Error()
+		return
+	}
+	e.problem = ""
+	seen := map[string]bool{}
+	for _, f := range files {
+		id := f.Name()
+		if strings.HasPrefix(id, ".") || !strings.HasSuffix(id, ".yaml") || !f.Type().IsRegular() {
+			continue
+		}
+		seen[id] = true
+		r := e.rules[id]
+		if r == nil {
+			r, err = e.load(id)
+			if err != nil {
+				e.problem = err.Error()
+				continue
+			}
+			e.rules[id] = r
+		}
+		path := filepath.Join(e.dir, id)
+		info, err := f.Info()
+		if err != nil {
+			r.problem = err.Error()
+			continue
+		}
+		if info.Size() > 65536 {
+			r.problem = "Файл больше 64 КиБ"
+			continue
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			r.problem = err.Error()
+			continue
+		}
+		if r.Source != "" && string(data) == r.Source {
+			r.problem = ""
+			continue
+		}
+		cfg, err := decodeConfig(string(data), e.names)
+		if err != nil {
+			r.problem = err.Error()
+			continue
+		}
+		next := rule{cfg: cfg, savedRule: savedRule{Source: string(data), Enabled: r.Enabled, Runs: r.Runs, Done: r.Done}}
+		if err = e.save(id, &next); err != nil {
+			r.problem = err.Error()
+			continue
+		}
+		*r = next
+	}
+	for id := range e.rules {
+		if !seen[id] {
+			delete(e.rules, id)
+		}
+	}
+	// Also discard files deleted while the service was stopped.
+	rows, err := e.app.db.Query("SELECT id FROM automations")
+	if err != nil {
+		e.problem = err.Error()
+		return
+	}
+	var removed []string
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			break
+		}
+		if !seen[id] {
+			removed = append(removed, id)
+		}
+	}
+	rows.Close()
+	if err != nil {
+		e.problem = err.Error()
+		return
+	}
+	for _, id := range removed {
+		if _, err = e.app.db.Exec("DELETE FROM automations WHERE id=?", id); err != nil {
+			e.problem = err.Error()
+		}
+	}
+	e.signal()
+}
+func (r *rule) record(now time.Time, msg string, failed bool) {
+	r.Runs = append([]runEntry{{now.UnixMilli(), msg, failed}}, r.Runs...)
+	r.Runs = r.Runs[:min(len(r.Runs), 30)]
+	r.status = msg
+}
+func (e *engine) toggle(id string, enabled bool) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	r := e.rules[id]
+	if r == nil || r.Source == "" {
+		return fmt.Errorf("нет рабочей версии")
+	}
+	if enabled == r.Enabled {
+		return nil
+	}
+	next := *r
+	next.Enabled = enabled
+	next.Planned = 0
+	next.Latched = false
+	next.status = ""
+	if err := e.save(id, &next); err != nil {
+		return err
+	}
+	*r = next
+	e.signal()
+	return nil
+}
+
+func (e *engine) manual(device string, now time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for id, r := range e.rules {
+		if r.cfg.Type != "heat_by_time" || r.cfg.Device != device || r.Planned == 0 {
+			continue
+		}
+		r.Planned = 0
+		r.Done = now.In(e.loc).Format(time.DateOnly)
+		r.record(now, "План отменён вручную", false)
+		if err := e.save(id, r); err != nil {
+			e.problem = err.Error()
+		}
+	}
+}
+
+type ruleView struct {
+	ID, Name, Schedule, Action, Error, Status string
+	Valid, Enabled, Dry                       bool
+	Planned                                   int64
+	Runs                                      []runEntry
+}
+
+func (e *engine) list() map[string]any {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	rules := []ruleView{}
+	for id, r := range e.rules {
+		v := ruleView{ID: id, Name: r.cfg.Name, Error: r.problem, Status: r.status, Valid: r.Source != "", Enabled: r.Enabled, Dry: e.dry || r.cfg.DryRun, Planned: r.Planned, Runs: r.Runs}
+		if v.Valid {
+			v.Schedule, v.Action = r.cfg.describe(e.names)
+		}
+		rules = append(rules, v)
+	}
+	sort.Slice(rules, func(i, j int) bool { return rules[i].ID < rules[j].ID })
+	return map[string]any{"Rules": rules, "Timezone": e.loc.String(), "Error": e.problem, "Dry": e.dry}
+}
+func (e *engine) routes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/automations", func(w http.ResponseWriter, r *http.Request) { reply(w, e.list()) })
+	mux.HandleFunc("POST /api/automations", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Content-Type") != "application/json" || r.Header.Get("X-LightHA") != "1" {
+			http.Error(w, "forbidden", 403)
+			return
+		}
+		var input struct {
+			ID      string
+			Enabled *bool
+		}
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&input) != nil || input.Enabled == nil {
+			http.Error(w, "invalid input", 400)
+			return
+		}
+		if err := e.toggle(input.ID, *input.Enabled); err != nil {
+			http.Error(w, err.Error(), 422)
+			return
+		}
+		w.WriteHeader(204)
+	})
+}
+func fresh(at, now int64) bool {
+	return at > 0 && now >= at && now-at <= int64(30*time.Minute/time.Millisecond)
+}
+func atTime(now time.Time, clock string) time.Time {
+	t, _ := time.Parse("15:04", clock)
+	return time.Date(now.Year(), now.Month(), now.Day(), t.Hour(), t.Minute(), 0, 0, now.Location())
+}
+func (q condition) matches(c Card, at int64) (bool, string) {
+	switch q.Metric {
+	case "temperature":
+		if c.offline || c.Value == nil || !fresh(c.tempLive, at) {
+			return false, "Нет свежей температуры"
+		}
+		return *c.Value < *q.Below, ""
+	case "power_w":
+		if c.controlOffline || c.Watts == nil || !fresh(c.WattTime, at) {
+			return false, "Нет свежей мощности"
+		}
+		return *c.Watts == *q.Equals && at-c.wattsChanged >= q.For.Milliseconds(), ""
+	default:
+		if c.controlOffline || c.Enabled == nil || !fresh(c.powerTime, at) {
+			return false, "Нет состояния реле"
+		}
+		return *c.Enabled == *q.Power && at-c.switched >= q.For.Milliseconds(), ""
+	}
+}
+
+// Decide only from observed state. One daily plan and one independent
+// schedule entry may legitimately address the same relay.
+func (r *rule) decide(now time.Time, cards map[string]Card) (fire, changed bool) {
+	cfg := r.cfg
+	at, day := now.UnixMilli(), now.Format(time.DateOnly)
+	dest := cards[cfg.destination()]
+	key := day
+	r.status = "Ожидание"
+	if cfg.Type == "schedule" {
+		key = ""
+		for _, s := range cfg.Schedule {
+			if s.Time == now.Format("15:04") {
+				key = day + " " + s.Time
+				break
+			}
+		}
+		if key == "" || r.Done == key {
+			return
+		}
+	}
+	if cfg.Type == "heat_by_time" {
+		begin, end := atTime(now, cfg.Calculate), atTime(now, cfg.Ready)
+		if r.Planned != 0 && r.Planned < begin.UnixMilli() {
+			r.Planned = 0
+			r.record(now, "Срок предыдущего плана истёк", false)
+			changed = true
+		}
+		if r.Done == day {
+			return
+		}
+		if now.Before(begin) || !now.Before(end) {
+			if r.Planned != 0 {
+				r.Planned = 0
+				r.record(now, "Время нагрева истекло", false)
+				changed = true
+			}
+			return
+		}
+		if dest.Enabled != nil && *dest.Enabled && fresh(dest.powerTime, at) {
+			r.Done = day
+			r.Planned = 0
+			r.record(now, "Уже включён", false)
+			return false, true
+		}
+		if r.Planned > at {
+			r.status = "Включение запланировано"
+			return
+		}
+		src := cards[cfg.Sensor]
+		if src.offline || src.Value == nil || !fresh(src.tempLive, at) {
+			r.status = "Нет свежей температуры"
+			return
+		}
+		if *src.Value >= cfg.Target {
+			r.Done = day
+			r.Planned = 0
+			r.record(now, "Температура уже достигнута", false)
+			return false, true
+		}
+		if r.Planned == 0 {
+			minutes := math.Min(1440, (cfg.Target-*src.Value)*cfg.Minutes)
+			plan := end.Add(-time.Duration(minutes * float64(time.Minute)))
+			if plan.After(now) {
+				r.Planned = plan.UnixMilli()
+				r.record(now, fmt.Sprintf("При %g °C включить в %s", *src.Value, plan.Format("15:04:05")), false)
+				return false, true
+			}
+		}
+	}
+	for _, q := range cfg.Conditions {
+		ok, problem := q.matches(cards[q.id()], at)
+		if problem != "" {
+			r.status = problem
+			return
+		}
+		if !ok {
+			if cfg.Type == "state" {
+				changed = r.Latched
+				r.Latched = false
+				return
+			}
+			r.Done = key
+			r.record(now, "Условие не выполнено", false)
+			return false, true
+		}
+	}
+	if cfg.Type == "state" && r.Latched {
+		return
+	}
+	if dest.Enabled == nil || dest.controlOffline || dest.offline || !fresh(dest.powerTime, at) {
+		r.status = "Ожидание состояния устройства"
+		return
+	}
+	if !dest.CanPower {
+		r.status = "Управление недоступно"
+		return
+	}
+	if cfg.Type == "state" {
+		r.Latched = true
+	} else {
+		r.Done = key
+	}
+	r.Planned = 0
+	if *dest.Enabled == cfg.on() {
+		r.record(now, "Уже в нужном состоянии", false)
+		return false, true
+	}
+	return true, true
+}
+
+func (e *engine) tick(ctx context.Context, now time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now = now.In(e.loc)
+	for id, r := range e.rules {
+		if !r.Enabled || r.Source == "" {
+			continue
+		}
+		e.app.mu.Lock()
+		online := e.app.connected && e.app.bridge
+		cards := map[string]Card{}
+		for _, c := range e.app.cards {
+			cards[c.ID] = *c
+		}
+		e.app.mu.Unlock()
+		if !online {
+			r.status = "Нет связи с MQTT"
+			continue
+		}
+		next := *r
+		fire, changed := next.decide(now, cards)
+		if !changed {
+			r.status = next.status
+			continue
+		}
+		dry := e.dry || next.cfg.DryRun
+		action := powerWord(next.cfg.on())
+		if fire {
+			if dry {
+				next.record(now, "Симуляция · "+action, false)
+			} else {
+				next.record(now, action+" · отправка без подтверждения", true)
+			}
+		}
+		// Persist the claim before publishing. Never replay a command after a crash.
+		if err := e.save(id, &next); err != nil {
+			e.problem = err.Error()
+			continue
+		}
+		*r = next
+		if fire && !dry {
+			on := r.cfg.on()
+			code, msg := e.app.send(ctx, Command{ID: r.cfg.destination(), Power: &on})
+			if code == 204 {
+				msg = "подтверждено"
+			}
+			r.Runs[0] = runEntry{now.UnixMilli(), action + " · " + msg, code != 204}
+			r.status = r.Runs[0].Message
+			if err := e.save(id, r); err != nil {
+				log.Print(err)
+				e.problem = err.Error()
+			}
+		}
+		e.signal()
+	}
+}
+func (e *engine) run(ctx context.Context) {
+	clock := time.NewTicker(time.Second)
+	defer clock.Stop()
+	files := time.NewTicker(time.Minute)
+	defer files.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-files.C:
+			e.reload()
+		case <-clock.C:
+			e.tick(ctx, time.Now())
+		}
+	}
+}

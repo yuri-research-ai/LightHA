@@ -7,3 +7,4 @@ config/home.json
 /lightha
 .DS_Store
 /backup-lightha*/
+config/automations/

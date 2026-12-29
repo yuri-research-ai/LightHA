@@ -1,0 +1,11 @@
+name: Контроль температуры бойлера
+type: schedule
+schedule:
+  - time: "21:45"
+conditions:
+  - sensor: boiler
+    metric: temperature
+    below: 45
+action:
+  device: boiler
+  power: true

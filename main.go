@@ -48,7 +48,7 @@ func (a *app) state(w http.ResponseWriter, r *http.Request) {
 	}
 	online := a.connected && a.bridge
 	a.mu.Unlock()
-	reply(w, map[string]any{"Cards": cards, "Online": online, "Writable": online && a.write, "Demo": a.demo})
+	reply(w, map[string]any{"Cards": cards, "Online": online, "Writable": online && a.write, "Demo": a.demo, "Automations": a.rules != nil})
 }
 func (a *app) stream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -99,6 +99,20 @@ func (a *app) control(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid input", 400)
 		return
 	}
+	status, msg := a.send(r.Context(), input)
+	if status != 204 {
+		http.Error(w, msg, status)
+		return
+	}
+	if a.rules != nil && input.Power != nil {
+		a.rules.manual(input.ID, time.Now())
+	}
+	w.WriteHeader(204)
+}
+func (a *app) send(ctx context.Context, input Command) (int, string) {
+	if !a.write {
+		return 403, "read only"
+	}
 	a.mu.Lock()
 	var key, topic string
 	var value any
@@ -110,13 +124,11 @@ func (a *app) control(w http.ResponseWriter, r *http.Request) {
 	}
 	if key == "" {
 		a.mu.Unlock()
-		http.Error(w, "unsupported command", 422)
-		return
+		return 422, "unsupported command"
 	}
 	if !a.connected || !a.bridge || a.pending[input.ID] != nil {
 		a.mu.Unlock()
-		http.Error(w, "offline or busy", 409)
-		return
+		return 409, "offline or busy"
 	}
 	ack := make(chan string, 8)
 	a.pending[input.ID] = ack
@@ -125,13 +137,11 @@ func (a *app) control(w http.ResponseWriter, r *http.Request) {
 	data, _ := json.Marshal(map[string]any{key: value})
 	// Do not queue stale heating commands through a reconnect.
 	if !a.client.IsConnectionOpen() {
-		http.Error(w, "offline", 503)
-		return
+		return 503, "offline"
 	}
 	tok := a.client.Publish(topic, 0, false, data)
 	if !tok.WaitTimeout(3*time.Second) || tok.Error() != nil {
-		http.Error(w, "publish failed", 502)
-		return
+		return 502, "publish failed"
 	}
 	timeout := time.NewTimer(7 * time.Second)
 	defer timeout.Stop()
@@ -139,14 +149,12 @@ func (a *app) control(w http.ResponseWriter, r *http.Request) {
 		select {
 		case result := <-ack:
 			if result == fmt.Sprint(key, "=", value) {
-				w.WriteHeader(204)
-				return
+				return 204, ""
 			}
 		case <-timeout.C:
-			http.Error(w, "no confirmation", 504)
-			return
-		case <-r.Context().Done():
-			return
+			return 504, "no confirmation"
+		case <-ctx.Done():
+			return 503, "cancelled"
 		}
 	}
 }
@@ -163,6 +171,9 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("GET /api/history", a.history)
 	mux.HandleFunc("GET /api/events", a.stream)
 	mux.HandleFunc("POST /api/control", a.control)
+	if a.rules != nil {
+		a.rules.routes(mux)
+	}
 	root, _ := fs.Sub(assets, "web")
 	mux.Handle("GET /", http.FileServerFS(root))
 	protected := http.NewCrossOriginProtection().Handler(mux)
@@ -219,9 +230,18 @@ func main() {
 	if err = restore(db, a.cards); err != nil {
 		log.Fatal(err)
 	}
+	if os.Getenv("AUTOMATIONS") == "1" {
+		a.rules, err = newEngine(a, env("AUTOMATIONS_DIR", "/config/automations"), env("HOME_TZ", "UTC"), os.Getenv("AUTOMATION_DRY_RUN") != "0" || !a.write)
+		if err != nil {
+			log.Fatal(err)
+		}
+	}
 	a.startMQTT()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	if a.rules != nil {
+		go a.rules.run(ctx)
+	}
 	srv := http.Server{Addr: ":8080", Handler: a.routes(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {

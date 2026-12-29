@@ -1,0 +1,13 @@
+name: Выключение бойлера при нулевой мощности
+type: state
+conditions:
+  - device: boiler
+    power: true
+    for: 5m
+  - device: boiler
+    metric: power_w
+    equals: 0
+    for: 3m
+action:
+  device: boiler
+  power: false

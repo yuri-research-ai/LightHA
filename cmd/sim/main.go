@@ -25,7 +25,7 @@ func catalog() []obj {
 	for i, name := range append(demo.Names, "boiler_switch") {
 		props := []obj{{"property": "temperature", "access": 1}}
 		if name == "boiler_switch" {
-			props = []obj{{"property": "state", "access": 7, "type": "binary"}}
+			props = []obj{{"property": "state", "access": 7, "type": "binary"}, {"property": "power", "access": 1, "type": "numeric", "unit": "W"}}
 		} else if i >= 3 {
 			props = []obj{{"type": "climate", "features": []obj{
 				{"property": "local_temperature", "access": 1},
@@ -73,7 +73,12 @@ func main() {
 			if state, ok := msg.data["state"].(string); ok {
 				relay = state == "ON"
 			}
-			send("boiler_switch", obj{"state": map[bool]string{true: "ON", false: "OFF"}[relay]})
+			watts := 0
+			v, _ := demo.Reading(0, time.Now())
+			if relay && v < 55 {
+				watts = 2000
+			}
+			send("boiler_switch", obj{"power": watts, "state": map[bool]string{true: "ON", false: "OFF"}[relay]})
 		}
 		for i, name := range demo.Names {
 			if msg.name != "" && name != msg.name {

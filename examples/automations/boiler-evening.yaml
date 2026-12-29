@@ -1,0 +1,8 @@
+name: Вечерний нагрев бойлера
+type: heat_by_time
+device: boiler
+sensor: boiler
+calculate_at: "19:00"
+ready_at: "22:00"
+target_temperature: 50
+minutes_per_degree: 6

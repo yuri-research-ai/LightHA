@@ -1,0 +1,179 @@
+package main
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func mockHome(t *testing.T) (*app, *engine) {
+	t.Helper()
+	dir := t.TempDir()
+	a := &app{db: testDB(t), connected: true, bridge: true, changed: make(chan struct{}), cards: []*Card{{Config: Config{ID: "boiler", Name: "Бойлер", Temperature: "temperature", Power: "state", On: "ON", Off: "OFF"}, sensor: "tank", control: "switch", CanPower: true}}}
+	for _, name := range []string{"boiler-evening.yaml", "boiler-check.yaml", "boiler-off.yaml"} {
+		b, err := os.ReadFile(filepath.Join("examples", "automations", name))
+		check(t, err)
+		check(t, os.WriteFile(filepath.Join(dir, name), b, 0600))
+	}
+	e, err := newEngine(a, dir, "Europe/Moscow", true)
+	check(t, err)
+	for _, r := range e.rules {
+		if r.problem != "" || r.Enabled {
+			t.Fatalf("%+v", r)
+		}
+	}
+	return a, e
+}
+func TestEveningAndRestart(t *testing.T) {
+	a, e := mockHome(t)
+	const id = "boiler-evening.yaml"
+	check(t, e.toggle(id, true))
+	now := time.Date(2026, 12, 29, 19, 0, 0, 0, e.loc)
+	check(t, a.receive("tank", []byte(`{"temperature":22}`), false, now.UnixMilli()))
+	check(t, a.receive("switch", []byte(`{"state":"OFF","power":0}`), false, now.UnixMilli()))
+	e.tick(context.Background(), now)
+	due := now.Add(12 * time.Minute)
+	if e.rules[id].Planned != due.UnixMilli() {
+		t.Fatal(e.rules[id])
+	}
+	e, err := newEngine(a, e.dir, "Europe/Moscow", true)
+	check(t, err)
+	e.tick(context.Background(), due.Add(-time.Second))
+	if e.rules[id].Planned != due.UnixMilli() {
+		t.Fatal("plan lost")
+	}
+	e.tick(context.Background(), due)
+	e.tick(context.Background(), due.Add(time.Second))
+	r := e.rules[id]
+	if len(r.Runs) != 2 || r.Planned != 0 || !strings.Contains(r.Runs[0].Message, "Симуляция") {
+		t.Fatal(r)
+	}
+}
+func TestScheduledThreshold(t *testing.T) {
+	for _, v := range []string{"44.9", "45", "51"} {
+		a, e := mockHome(t)
+		check(t, e.toggle("boiler-check.yaml", true))
+		now := time.Date(2026, 12, 29, 21, 45, 0, 0, e.loc)
+		check(t, a.receive("tank", []byte(`{"temperature":`+v+`}`), false, now.UnixMilli()))
+		check(t, a.receive("switch", []byte(`{"state":"OFF"}`), false, now.UnixMilli()))
+		for _, delta := range []time.Duration{-time.Second, 0, time.Second, time.Minute} {
+			e.tick(context.Background(), now.Add(delta))
+		}
+		r := e.rules["boiler-check.yaml"]
+		if len(r.Runs) != 1 || strings.Contains(r.Runs[0].Message, "Включить") != (v == "44.9") {
+			t.Fatal(v, r)
+		}
+	}
+}
+func TestZeroPower(t *testing.T) {
+	a, e := mockHome(t)
+	const id = "boiler-off.yaml"
+	check(t, e.toggle(id, true))
+	r := e.rules[id]
+	start := time.Now()
+	for _, s := range []struct {
+		m    int
+		body string
+	}{{0, `{"state":"ON","power":0}`}, {4, `{"power":10}`}, {5, `{"power":0}`}, {7, `{"power":null}`}, {8, `{"power":0}`}, {10, `{"power":0}`}, {11, `{"power":0}`}, {12, `{"power":0}`}} {
+		now := start.Add(time.Duration(s.m) * time.Minute)
+		check(t, a.receive("switch", []byte(s.body), false, now.UnixMilli()))
+		e.tick(context.Background(), now)
+		if (s.m < 11 && len(r.Runs) != 0) || (s.m >= 11 && len(r.Runs) != 1) {
+			t.Fatal(s, r)
+		}
+	}
+}
+func TestReloadIsolation(t *testing.T) {
+	a, e := mockHome(t)
+	const id = "boiler-check.yaml"
+	check(t, e.toggle(id, true))
+	file := filepath.Join(e.dir, id)
+	good := e.rules[id].Source
+	check(t, os.WriteFile(file, []byte(good+"bad_field: true\n"), 0600))
+	check(t, os.WriteFile(filepath.Join(e.dir, "new.yaml"), []byte("bad: ["), 0600))
+	e.reload()
+	for range 2 {
+		if !e.rules[id].Enabled || e.rules[id].problem == "" || e.rules[id].Source != good || e.rules["new.yaml"].Source != "" || e.rules["boiler-off.yaml"].problem != "" {
+			t.Fatal(e.rules)
+		}
+		var err error
+		e, err = newEngine(a, e.dir, "Europe/Moscow", true)
+		check(t, err)
+	}
+	check(t, os.WriteFile(file, []byte(strings.ReplaceAll(good, "21:45", "21:50")), 0600))
+	e.reload()
+	if !e.rules[id].Enabled || e.rules[id].problem != "" || e.rules[id].cfg.Schedule[0].Time != "21:50" {
+		t.Fatal(e.rules[id])
+	}
+	check(t, os.Remove(file))
+	e.reload()
+	if e.rules[id] != nil {
+		t.Fatal("file still active")
+	}
+}
+func TestNoStaleStart(t *testing.T) {
+	a, e := mockHome(t)
+	check(t, e.toggle("boiler-evening.yaml", true))
+	now := time.Date(2026, 12, 29, 19, 0, 0, 0, e.loc)
+	for _, retained := range []bool{false, true} {
+		check(t, a.receive("tank", []byte(`{"temperature":21}`), retained, now.Add(-time.Hour).UnixMilli()))
+		e.tick(context.Background(), now)
+		if e.rules["boiler-evening.yaml"].Planned != 0 {
+			t.Fatal("planned on stale input")
+		}
+	}
+}
+
+func TestManualCancelAndNextDay(t *testing.T) {
+	a, e := mockHome(t)
+	const id = "boiler-evening.yaml"
+	check(t, e.toggle(id, true))
+	now := time.Date(2026, 12, 29, 19, 0, 0, 0, e.loc)
+	input := func() {
+		check(t, a.receive("tank", []byte(`{"temperature":22}`), false, now.UnixMilli()))
+		check(t, a.receive("switch", []byte(`{"state":"OFF"}`), false, now.UnixMilli()))
+		e.tick(context.Background(), now)
+	}
+	input()
+	e.manual("boiler", now.Add(time.Minute))
+	e.tick(context.Background(), now.Add(12*time.Minute))
+	if e.rules[id].Planned != 0 || !strings.Contains(e.rules[id].Runs[0].Message, "вручную") {
+		t.Fatal(e.rules[id])
+	}
+	now = now.AddDate(0, 0, 1)
+	input()
+	if e.rules[id].Planned != now.Add(12*time.Minute).UnixMilli() {
+		t.Fatal("missing next day")
+	}
+	// A restart after a full day of downtime must not execute yesterday's plan.
+	now = now.AddDate(0, 0, 1)
+	input()
+	if e.rules[id].Planned != now.Add(12*time.Minute).UnixMilli() {
+		t.Fatal("replayed yesterday")
+	}
+	check(t, e.toggle(id, false))
+	if e.rules[id].Planned != 0 {
+		t.Fatal("disable must cancel pending start")
+	}
+}
+
+func TestHeatingLimits(t *testing.T) {
+	for _, test := range []struct {
+		temperature string
+		want        string
+	}{{"20", "Симуляция"}, {"50", "достигнута"}, {"58", "достигнута"}} {
+		a, e := mockHome(t)
+		check(t, e.toggle("boiler-evening.yaml", true))
+		now := time.Date(2026, 12, 29, 19, 0, 0, 0, e.loc)
+		check(t, a.receive("tank", []byte(`{"temperature":`+test.temperature+`}`), false, now.UnixMilli()))
+		check(t, a.receive("switch", []byte(`{"state":"OFF"}`), false, now.UnixMilli()))
+		e.tick(context.Background(), now)
+		r := e.rules["boiler-evening.yaml"]
+		if len(r.Runs) != 1 || !strings.Contains(r.Runs[0].Message, test.want) {
+			t.Fatal(test, r)
+		}
+	}
+}

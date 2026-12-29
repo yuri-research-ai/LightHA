@@ -23,9 +23,13 @@ services:
     ports: ["127.0.0.1:18080:8080"]
     volumes:
       - demo-data:/data
+      - ./examples/automations:/config/automations:ro
       - ./config/demo.json:/config/home.json:ro
     read_only: true
     environment:
+      AUTOMATIONS: "1"
+      AUTOMATION_DRY_RUN: "0"
+      HOME_TZ: Europe/Moscow
       DEMO: "1"
       ALLOW_CONTROL: "1"
     networks: [mock, default]

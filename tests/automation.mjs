@@ -1,0 +1,90 @@
+// Requires the two images built by docker compose -f compose.demo.yaml up --build.
+import {execFileSync} from 'node:child_process'
+import fs from 'node:fs'
+import assert from 'node:assert/strict'
+import {setTimeout as wait} from 'node:timers/promises'
+
+fs.mkdirSync('.tmp',{recursive:true})
+const dir=fs.mkdtempSync('.tmp/automation-')
+const project='lha-auto-'+Date.now()
+const docker=(...args)=>execFileSync('docker',['compose','-p',project,'-f','compose.demo.yaml','-f',dir+'/override.yaml',...args],{encoding:'utf8'})
+const offset=new Date().getUTCHours()-12
+const timezone='Etc/GMT'+(offset>=0?'+':'')+offset
+fs.mkdirSync(dir+'/rules')
+fs.writeFileSync(dir+'/override.yaml',`services:
+  app:
+    image: lightha-demo-app:latest
+    environment:
+      HOME_TZ: ${timezone}
+    ports: !override ["127.0.0.1::8080"]
+    volumes:
+      - ./${dir}/rules:/config/automations:ro
+  sim:
+    image: lightha-demo-sim:latest
+`)
+const file=(key,source)=>fs.writeFileSync(dir+'/rules/boiler-'+key+'.yaml',source)
+const sample=key=>fs.readFileSync('examples/automations/boiler-'+key+'.yaml','utf8')
+file('evening',sample('evening').replace('19:00','11:30').replace('22:00','13:30').replace('50','90'))
+file('off',sample('off').replace('5m','2s').replace('3m','2s'))
+file('check',sample('check').replace('45\n','90\n').replace('  - time: "21:45"',Array.from({length:120},(_,m)=>'  - time: "'+(12+Math.floor(m/60))+':'+String(m%60).padStart(2,'0')+'"').join('\n')))
+async function until(test,timeout=25000){
+ const stop=Date.now()+timeout
+ while(Date.now()<stop){if(await test())return;await wait(400)}
+ throw Error('timeout '+test)
+}
+try{
+ docker('up','--no-build','-d','--wait')
+ const endpoint=()=> 'http://'+docker('port','app','8080').trim()+'/api/'
+ let base=endpoint()
+ const get=async path=>(await fetch(base+path)).json()
+ const post=async(path,payload)=>{
+  const response=await fetch(base+path,{method:'POST',headers:{'Content-Type':'application/json','X-LightHA':'1'},body:JSON.stringify(payload)})
+  assert.equal(response.status,204,await response.text())
+ }
+ const rule=async k=>(await get('automations')).Rules.find(r=>r.ID==='boiler-'+k+'.yaml')
+ const toggle=(k,Enabled)=>post('automations',{ID:'boiler-'+k+'.yaml',Enabled})
+ const boiler=async()=> (await get('state')).Cards[0]
+ assert.ok((await get('state')).Demo)
+ await until(async()=>!!(await boiler()).Updated)
+ assert.equal((await get('automations')).Rules.filter(r=>r.Valid&&!r.Enabled).length,3)
+ await post('control',{ID:'boiler',Power:false})
+ await toggle('evening',true)
+ await until(async()=> (await boiler()).Enabled)
+ assert.match((await rule('evening')).Runs[0].Message,/подтверждено/)
+ console.log('calculated start confirmed')
+ await toggle('off',true)
+ await until(async()=>{
+  if(!(await boiler()).Enabled)return true
+  docker('exec','-T','broker','mosquitto_pub','-t','zigbee2mqtt/boiler_switch','-m','{"power":0}')
+  return false
+ })
+ assert.match((await rule('off')).Runs[0].Message,/подтверждено/)
+ await toggle('off',false)
+ console.log('zero power shutoff confirmed')
+ await toggle('check',true)
+ await until(async()=> (await boiler()).Enabled)
+ assert.match((await rule('check')).Runs[0].Message,/подтверждено/)
+ console.log('independent schedule confirmed')
+ file('evening','invalid: [')
+ file('bad','wrong_key: true')
+ await until(async()=>!!(await rule('evening')).Error,75000)
+ assert.ok((await rule('evening')).Enabled&&(await rule('evening')).Valid)
+ assert.ok(!(await rule('bad')).Valid)
+ assert.equal((await rule('check')).Error,'')
+ console.log('minute reload isolated invalid files')
+ docker('restart','app')
+ base=endpoint()
+ await until(async()=>{try{return (await rule('evening')).Valid}catch{return false}})
+ assert.ok((await rule('evening')).Enabled&&(await rule('evening')).Error)
+ file('evening',sample('evening'))
+ fs.unlinkSync(dir+'/rules/boiler-bad.yaml')
+ await until(async()=>!(await rule('evening')).Error,75000)
+ assert.equal(await rule('bad'),undefined)
+ assert.match((await rule('evening')).Schedule,/19:00/)
+ console.log('restart, last valid config, hot repair and removal OK')
+}catch(err){
+ console.error(docker('logs','--tail','20','app'))
+ throw err
+}finally{
+ docker('down','--volumes')
+}
