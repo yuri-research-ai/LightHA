@@ -13,6 +13,7 @@ func mockHome(t *testing.T) (*app, *engine) {
 	t.Helper()
 	dir := t.TempDir()
 	a := &app{db: testDB(t), connected: true, bridge: true, changed: make(chan struct{}), cards: []*Card{{Config: Config{ID: "boiler", Name: "Бойлер", Temperature: "temperature", Power: "state", On: "ON", Off: "OFF"}, sensor: "tank", control: "switch", CanPower: true}}}
+	check(t, attachJournal(a.db, filepath.Join(t.TempDir(), "journal.db")))
 	for _, name := range []string{"boiler-evening.yaml", "boiler-check.yaml", "boiler-off.yaml"} {
 		b, err := os.ReadFile(filepath.Join("examples", "automations", name))
 		check(t, err)
@@ -31,7 +32,7 @@ func TestEveningAndRestart(t *testing.T) {
 	a, e := mockHome(t)
 	const id = "boiler-evening.yaml"
 	check(t, e.toggle(id, true))
-	now := time.Date(2026, 12, 29, 19, 0, 0, 0, e.loc)
+	now := atTime(time.Now().In(e.loc), "19:00")
 	check(t, a.receive("tank", []byte(`{"temperature":22}`), false, now.UnixMilli()))
 	check(t, a.receive("switch", []byte(`{"state":"OFF","power":0}`), false, now.UnixMilli()))
 	e.tick(context.Background(), now)
@@ -350,7 +351,7 @@ func TestCheckJournalRetention(t *testing.T) {
 	check(t, e.toggle(id, true))
 	r := e.rules[id]
 	r.cfg.CheckInterval = nil
-	start := time.Date(2026, 12, 29, 12, 0, 0, 0, e.loc)
+	start := time.Now().Truncate(time.Minute)
 	check(t, a.receive("switch", []byte(`{"state":"OFF","power":0}`), false, start.UnixMilli()))
 	for i := 0; i <= 60; i++ {
 		e.tick(context.Background(), start.Add(time.Duration(i)*time.Second))

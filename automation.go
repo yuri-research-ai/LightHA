@@ -26,15 +26,19 @@ type savedRule struct {
 	LastResult *checkResult
 	Latched    bool
 	LatchedAt  int64
-	Runs       []runEntry
+	RunSeq     int64
 }
 type runEntry struct {
+	Seq     int64
 	At      int64
 	Message string
 	Failed  bool
 	Result  *checkResult `json:",omitempty"`
 }
 type rule struct {
+	Runs    []runEntry
+	olderAt int64
+	pending []runEntry
 	savedRule
 	cfg       ruleConfig
 	problem   string
@@ -57,10 +61,6 @@ func newEngine(a *app, dir, timezone string, dry bool) (*engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, err = a.db.Exec("CREATE TABLE IF NOT EXISTS automations(id TEXT PRIMARY KEY, state BLOB NOT NULL)")
-	if err != nil {
-		return nil, err
-	}
 	e := &engine{app: a, dir: dir, loc: loc, dry: dry, rules: map[string]*rule{}, names: map[string]string{}}
 	for _, c := range a.cards {
 		e.names[c.ID] = c.Name
@@ -69,14 +69,6 @@ func newEngine(a *app, dir, timezone string, dry bool) (*engine, error) {
 	return e, nil
 }
 
-func (e *engine) save(id string, r *rule) error {
-	body, err := json.Marshal(r.savedRule)
-	if err != nil {
-		return err
-	}
-	_, err = e.app.db.Exec("INSERT OR REPLACE INTO automations VALUES(?,?)", id, body)
-	return err
-}
 func (e *engine) load(id string) (*rule, error) {
 	r := new(rule)
 	var b []byte
@@ -87,8 +79,15 @@ func (e *engine) load(id string) (*rule, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = json.Unmarshal(b, &r.savedRule); err != nil {
+	legacy := struct {
+		*savedRule
+		Runs []runEntry
+	}{savedRule: &r.savedRule}
+	if err = json.Unmarshal(b, &legacy); err != nil {
 		return nil, err
+	}
+	for i := len(legacy.Runs) - 1; i >= 0; i-- {
+		r.appendRun(legacy.Runs[i])
 	}
 	// Older snapshots used the newest event as the latch timestamp.
 	if r.Latched && r.LatchedAt == 0 && len(r.Runs) > 0 {
@@ -96,11 +95,22 @@ func (e *engine) load(id string) (*rule, error) {
 	}
 	if r.LastResult != nil && len(r.Runs) > 0 && r.Runs[0].At == r.LastCheck && r.Runs[0].Result == nil {
 		r.Runs[0].Result = r.LastResult
+		r.pending[len(r.pending)-1].Result = r.LastResult
 	}
+	if len(legacy.Runs) > 0 {
+		if err = e.save(id, r); err != nil {
+			return nil, err
+		}
+	}
+	page, err := e.page(id, r, 0, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	r.Runs, r.olderAt = page.Runs, page.olderAt
 	if r.Source != "" {
 		r.cfg, err = decodeConfig(r.Source, e.names)
 		if err != nil {
-			r.savedRule = savedRule{}
+			r.savedRule = savedRule{RunSeq: r.RunSeq}
 			r.cfg = ruleConfig{}
 		}
 	}
@@ -120,6 +130,9 @@ func (e *engine) reload() {
 		return
 	}
 	e.problem = ""
+	if err = e.pruneJournal(time.Now()); err != nil {
+		e.problem = err.Error()
+	}
 	seen := map[string]bool{}
 	for _, f := range files {
 		id := f.Name()
@@ -160,7 +173,7 @@ func (e *engine) reload() {
 			r.problem = err.Error()
 			continue
 		}
-		next := rule{cfg: cfg, savedRule: savedRule{Source: string(data), Enabled: r.Enabled, Runs: r.Runs, Done: r.Done, LastCheck: r.LastCheck, LastResult: r.LastResult}}
+		next := rule{cfg: cfg, Runs: r.Runs, olderAt: r.olderAt, pending: r.pending, savedRule: savedRule{Source: string(data), Enabled: r.Enabled, RunSeq: r.RunSeq, Done: r.Done, LastCheck: r.LastCheck, LastResult: r.LastResult}}
 		if err = e.save(id, &next); err != nil {
 			r.problem = err.Error()
 			continue
@@ -201,8 +214,14 @@ func (e *engine) reload() {
 	e.signal()
 }
 func (r *rule) appendRun(entry runEntry) {
+	r.RunSeq++
+	entry.Seq = r.RunSeq
+	r.pending = append(r.pending, entry)
 	r.Runs = append([]runEntry{entry}, r.Runs...)
-	r.Runs = r.Runs[:min(len(r.Runs), 30)]
+	if len(r.Runs) > journalPageSize {
+		r.olderAt = r.Runs[journalPageSize].At
+		r.Runs = r.Runs[:journalPageSize]
+	}
 }
 func (r *rule) event(now time.Time, msg string) {
 	r.appendRun(runEntry{At: now.UnixMilli(), Message: msg})
@@ -254,7 +273,7 @@ type ruleView struct {
 	Valid, Enabled, Dry                       bool
 	Planned                                   int64
 	LastCheck, NextCheck                      int64
-	Runs                                      []runEntry
+	journalPage
 }
 
 // A scheduler tick that only waits for a due time isn't a rule check.
@@ -298,8 +317,13 @@ func (e *engine) list() map[string]any {
 	defer e.mu.Unlock()
 	now := time.Now().In(e.loc)
 	rules := []ruleView{}
+	cut := now.Add(-journalRetention).UnixMilli()
 	for id, r := range e.rules {
-		v := ruleView{ID: id, Name: r.cfg.Name, Error: r.problem, Status: r.status, Valid: r.Source != "", Enabled: r.Enabled, Dry: e.dry || r.cfg.DryRun, Planned: r.Planned, Runs: r.Runs}
+		page := journalPage{Runs: r.Runs, HasMore: r.olderAt >= cut}
+		for len(page.Runs) > 0 && page.Runs[len(page.Runs)-1].At < cut {
+			page.Runs = page.Runs[:len(page.Runs)-1]
+		}
+		v := ruleView{ID: id, Name: r.cfg.Name, Error: r.problem, Status: r.status, Valid: r.Source != "", Enabled: r.Enabled, Dry: e.dry || r.cfg.DryRun, Planned: r.Planned, journalPage: page}
 		if v.Valid {
 			v.Schedule, v.Action = r.cfg.describe(e.names)
 			v.LastCheck = r.LastCheck
@@ -311,9 +335,10 @@ func (e *engine) list() map[string]any {
 		rules = append(rules, v)
 	}
 	sort.Slice(rules, func(i, j int) bool { return rules[i].ID < rules[j].ID })
-	return map[string]any{"Rules": rules, "Timezone": e.loc.String(), "Error": e.problem, "Dry": e.dry}
+	return map[string]any{"Rules": rules, "Timezone": e.loc.String(), "Error": e.problem, "Dry": e.dry, "JournalSince": cut}
 }
 func (e *engine) routes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/automations/journal", e.journal)
 	mux.HandleFunc("GET /api/automations", func(w http.ResponseWriter, r *http.Request) { reply(w, e.list()) })
 	mux.HandleFunc("POST /api/automations", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Content-Type") != "application/json" || r.Header.Get("X-LightHA") != "1" {
@@ -555,6 +580,7 @@ func (e *engine) tick(ctx context.Context, now time.Time) {
 			r.Runs[0].Failed = code != 204
 			r.status = r.Runs[0].Message
 			r.LastResult.Outcome, r.LastResult.Failed = r.status, code != 204
+			r.pending = append(r.pending, r.Runs[0])
 			if err := e.save(id, r); err != nil {
 				log.Print(err)
 				e.problem = err.Error()
@@ -571,6 +597,15 @@ func (e *engine) run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			e.mu.Lock()
+			for id, r := range e.rules {
+				if len(r.pending) > 0 {
+					if err := e.save(id, r); err != nil {
+						log.Print(err)
+					}
+				}
+			}
+			e.mu.Unlock()
 			return
 		case <-files.C:
 			e.reload()

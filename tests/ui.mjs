@@ -61,6 +61,34 @@ for(const width of [320,390,1280]){
 await click(toggle)
 await until(`document.querySelector('${toggle}').ariaChecked==='${original}'`)
 if(original==='false')assert.equal(await run(ruleCheck('next')),'—')
+// Exercise the end of a multi-page history without waiting for 65 real checks.
+await run(`window.realRequest=request
+request=async path=>{
+ const id='boiler-off.yaml'
+ const page=seq=>({Runs:Array.from({length:Math.min(30,seq)},(_,i)=>({Seq:seq-i,Message:'Запись '+(seq-i),At:Date.now()-i*1000})),HasMore:seq>30})
+ if(path.startsWith('/api/automations/journal?')){
+  const q=new URL(path,location.href).searchParams
+  if(q.get('id')!==id)throw Error('wrong rule')
+  return page(Number(q.get('before'))-1)
+ }
+ const data=await realRequest(path)
+ if(path==='/api/automations')Object.assign(data.Rules.find(r=>r.ID===id),page(65))
+ return data
+}
+refreshRules()`)
+const history='details[data-id="boiler-off.yaml"]'
+const count=`document.querySelectorAll('${history} .rule-entry').length`
+await until(count+'===30')
+if(!await run(`document.querySelector('${history}').open`))await click(history+' summary')
+for(const size of [60,65]){
+ await click(history+' [data-more]')
+ await until(count+'==='+size)
+}
+assert.equal(await run(`document.querySelector('${history} [data-more]')===null`),true)
+assert.equal(await run(`document.querySelector('${history} .rule-entry:last-child span').innerText`),'Запись 1')
+await click(history+' [data-latest]')
+await until(count+'===30')
+await run('request=window.realRequest; refreshRules()')
 await click('#overview-tab')
 const lines=()=>run('document.querySelectorAll(".graph .series").length')
 await click('[data-select="air"]')

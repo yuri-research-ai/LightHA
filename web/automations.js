@@ -1,6 +1,7 @@
 // Configuration lives on disk. Only the persistent enable switch is editable.
 const rulesTab = $('#rules-tab')
 const rulePanel = $('#rules')
+const journalPages=new Map()
 let rulesLoading=false, rulesDirty=false,checkTimer
 function switchTab(rules){
  $('#overview').hidden=rules
@@ -26,16 +27,26 @@ async function refreshRules(){
  if(rulesLoading){rulesDirty=true;return}
  rulesLoading=true
  try{
-  const {Rules,Timezone,Error,Dry}=await request('/api/automations')
+  const {Rules,Timezone,Error,Dry,JournalSince}=await request('/api/automations')
   const date=new Intl.DateTimeFormat('ru',{timeZone:Timezone,day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'})
   const fmtTime=t=>date.format(t)
   const open=new Set([...rulePanel.querySelectorAll('details[open]')].map(el=>el.dataset.id))
+  for(const key of journalPages.keys()){
+   if(!open.has(key)||!Rules.some(r=>r.ID===key))journalPages.delete(key)
+  }
   const errors=Rules.filter(r=>r.Error).length
   $('#rules-summary').textContent=Rules.filter(r=>r.Enabled).length+' из '+Rules.length+' включено · '+Timezone+(Dry?' · Без отправки команд':'')+(errors?' · Ошибок: '+errors:'')
   $('#rules-error').textContent=Error
   $('#rule-list').innerHTML=Rules.map(r=>{
    const id=escapeText(r.ID),name=escapeText(r.Name||r.ID)
-   const runs=r.Runs||[],last=runs[0],result=r.LastResult
+   const last=r.Runs?.[0],result=r.LastResult
+   let page=journalPages.get(r.ID)
+   if(page?.pinned)page.runs=page.runs.filter(run=>run.At>=JournalSince)
+   if(!page?.pinned||!page.runs.length){
+    page={runs:r.Runs||[],more:r.HasMore}
+    journalPages.set(r.ID,page)
+   }
+   const runs=page.runs
    const status=!r.Enabled?'Выключена':r.Planned>Date.now()?'Включение запланировано на '+fmtTime(r.Planned):r.Status||'Ожидание'
    return `<article class="rule ${r.Error?'invalid':r.Enabled?'active':''}">
    <div class="row"><h2>${name}</h2>
@@ -52,10 +63,12 @@ async function refreshRules(){
     ${checkDetails(result)}
    </section>`:''}
    ${last&&(!result||last.At>r.LastCheck||last.Failed&&last.At!==r.LastCheck)?`<p class="${last.Failed?'failure':'last'}">${fmtTime(last.At)} · ${escapeText(last.Message)}</p>`:''}
-   <details data-id="${id}" ${open.has(r.ID)?'open':''}><summary>${id} · Журнал (${runs.length})</summary>
+   <details data-id="${id}" ${open.has(r.ID)?'open':''}><summary>${id} · Журнал за 7 дней (${runs.length}${page.more?'+':''})</summary>
+   ${page.pinned?'<button class="journal-action" data-latest>К последним записям</button>':''}
    ${runs.map(run=>`<div class="rule-entry"><small>${fmtTime(run.At)}</small>
     <div>${run.Result?checkDetails(run.Result):`<span class="${run.Failed?'failure':''}">${escapeText(run.Message)}</span>`}</div>
    </div>`).join('')}
+   ${page.more?`<button class="journal-action" data-more ${page.loading?'disabled':''}>${page.loading?'Загрузка…':'Показать ещё'}</button>`:''}
    </details></article>`
   }).join('')||'<p class="empty">В каталоге автоматизаций нет файлов .yaml</p>'
   clearTimeout(checkTimer)
@@ -71,6 +84,28 @@ async function refreshRules(){
  }
 }
 rulePanel.addEventListener('click',async e=>{
+ const action=e.target.closest('[data-more],[data-latest]')
+ if(action){
+  const details=action.closest('details'),id=details.dataset.id
+  const page=journalPages.get(id)
+  if(action.hasAttribute('data-latest')){
+   journalPages.delete(id)
+   details.scrollIntoView({block:'start'})
+   return refreshRules()
+  }
+  if(!page?.more||page.loading)return
+  page.pinned=page.loading=true
+  action.disabled=true
+  action.textContent='Загрузка…'
+  try{
+   const query=new URLSearchParams({id,before:page.runs.at(-1).Seq})
+   const {Runs,HasMore}=await request('/api/automations/journal?'+query)
+   page.runs.push(...Runs)
+   page.more=HasMore
+  }catch{notice('Не удалось загрузить журнал')}
+  finally{page.loading=false;refreshRules()}
+  return
+ }
  const button=e.target.closest('[data-rule]')
  if(!button||button.disabled)return
  button.disabled=true

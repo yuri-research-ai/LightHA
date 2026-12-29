@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -195,7 +196,8 @@ func main() {
 		}
 		return
 	}
-	db, err := openStore(env("DB_PATH", "/data/lightha.db"))
+	dbPath := env("DB_PATH", "/data/lightha.db")
+	db, err := openStore(dbPath)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -231,6 +233,9 @@ func main() {
 		log.Fatal(err)
 	}
 	if os.Getenv("AUTOMATIONS") == "1" {
+		if err = attachJournal(db, filepath.Join(filepath.Dir(dbPath), "automation-journal.db")); err != nil {
+			log.Fatal(err)
+		}
 		a.rules, err = newEngine(a, env("AUTOMATIONS_DIR", "/config/automations"), env("HOME_TZ", "UTC"), os.Getenv("AUTOMATION_DRY_RUN") != "0" || !a.write)
 		if err != nil {
 			log.Fatal(err)
@@ -240,7 +245,9 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if a.rules != nil {
-		go a.rules.run(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); a.rules.run(ctx) }()
+		defer func() { cancel(); <-done }()
 	}
 	srv := http.Server{Addr: ":8080", Handler: a.routes(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
 	go func() {
