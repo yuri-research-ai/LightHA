@@ -17,6 +17,11 @@ function updateTabs(){
  if(!state.Automations)switchTab(false)
  else if(!rulePanel.hidden)refreshRules()
 }
+function checkDetails(result){
+ return `<strong class="${result.Failed?'failure':''}">${escapeText(result.Outcome)}</strong>
+  <div>${escapeText(result.Reason)}</div>
+  <div class="check-readings">${result.Readings.map(value=>`<span>${escapeText(value)}</span>`).join('')}</div>`
+}
 async function refreshRules(){
  if(rulesLoading){rulesDirty=true;return}
  rulesLoading=true
@@ -44,13 +49,13 @@ async function refreshRules(){
     <div><dt>Следующая проверка</dt><dd class="next-check">${r.NextCheck?fmtTime(r.NextCheck):'—'}</dd></div>
    </dl>`:''}
    ${result?`<section class="check-result" aria-label="Результат последней проверки">
-    <strong class="${result.Failed?'failure':''}">${escapeText(result.Outcome)}</strong>
-    <div>${escapeText(result.Reason)}</div>
-    <div class="check-readings">${result.Readings.map(value=>`<span>${escapeText(value)}</span>`).join('')}</div>
+    ${checkDetails(result)}
    </section>`:''}
    ${last&&(!result||last.At>r.LastCheck||last.Failed&&last.At!==r.LastCheck)?`<p class="${last.Failed?'failure':'last'}">${fmtTime(last.At)} · ${escapeText(last.Message)}</p>`:''}
    <details data-id="${id}" ${open.has(r.ID)?'open':''}><summary>${id} · Журнал (${runs.length})</summary>
-   ${runs.map(run=>`<div class="event row ${run.Failed?'failure':''}"><small>${fmtTime(run.At)}</small><span>${escapeText(run.Message)}</span></div>`).join('')}
+   ${runs.map(run=>`<div class="rule-entry"><small>${fmtTime(run.At)}</small>
+    <div>${run.Result?checkDetails(run.Result):`<span class="${run.Failed?'failure':''}">${escapeText(run.Message)}</span>`}</div>
+   </div>`).join('')}
    </details></article>`
   }).join('')||'<p class="empty">В каталоге автоматизаций нет файлов .yaml</p>'
   clearTimeout(checkTimer)

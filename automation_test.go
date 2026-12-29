@@ -68,6 +68,16 @@ func TestScheduledThreshold(t *testing.T) {
 		}
 	}
 }
+func simulatedCommands(r *rule) int {
+	count := 0
+	for _, run := range r.Runs {
+		if strings.HasPrefix(run.Message, "Симуляция") {
+			count++
+		}
+	}
+	return count
+}
+
 func TestZeroPower(t *testing.T) {
 	a, e := mockHome(t)
 	const id = "boiler-off.yaml"
@@ -81,7 +91,7 @@ func TestZeroPower(t *testing.T) {
 		now := start.Add(time.Duration(s.m) * time.Minute)
 		check(t, a.receive("switch", []byte(s.body), false, now.UnixMilli()))
 		e.tick(context.Background(), now)
-		if (s.m < 15 && len(r.Runs) != 0) || (s.m >= 15 && len(r.Runs) != 1) {
+		if len(r.Runs) != s.m/5+1 || simulatedCommands(r) != s.m/15 {
 			t.Fatal(s, r)
 		}
 	}
@@ -172,7 +182,7 @@ func TestHeatingLimits(t *testing.T) {
 		check(t, a.receive("switch", []byte(`{"state":"OFF"}`), false, now.UnixMilli()))
 		e.tick(context.Background(), now)
 		r := e.rules["boiler-evening.yaml"]
-		if len(r.Runs) != 1 || !strings.Contains(r.Runs[0].Message, test.want) {
+		if len(r.Runs) != 1 || !strings.Contains(r.Runs[0].Message+r.Runs[0].Result.Reason, test.want) {
 			t.Fatal(test, r)
 		}
 	}
@@ -198,7 +208,7 @@ func TestStateCheckInterval(t *testing.T) {
 		}
 		check(t, a.receive("switch", []byte(body), false, now.UnixMilli()))
 		e.tick(context.Background(), now)
-		if got := len(e.rules[id].Runs); got != m/10 {
+		if got := simulatedCommands(e.rules[id]); got != m/10 || len(e.rules[id].Runs) != m/10+1 {
 			t.Fatalf("minute %d: %d decisions", m, got)
 		}
 	}
@@ -231,7 +241,7 @@ func TestCheckTimes(t *testing.T) {
 	tick(now)
 	tick(now.Add(time.Second))
 	state := e.rules[off]
-	if len(state.Runs) != 0 || state.LastCheck != now.UnixMilli() || !state.checkDue(now).Equal(now.Add(5*time.Minute)) {
+	if len(state.Runs) != 1 || state.LastCheck != now.UnixMilli() || !state.checkDue(now).Equal(now.Add(5*time.Minute)) {
 		t.Fatal(state)
 	}
 	check(t, e.toggle(off, false))
@@ -295,6 +305,9 @@ func TestLastResultSnapshot(t *testing.T) {
 	}
 	loaded, err := e.load(id)
 	check(t, err)
+	if len(loaded.Runs) != 2 || loaded.Runs[1].Result.Reason != first.Reason || !strings.Contains(loaded.Runs[1].Result.Readings[1], "1200 Вт") || loaded.Runs[0].Result.Reason != short.Reason {
+		t.Fatal(loaded.Runs)
+	}
 	if loaded.LastResult.Reason != short.Reason || loaded.LastCheck != e.rules[id].LastCheck {
 		t.Fatal(loaded)
 	}
@@ -322,8 +335,64 @@ func TestLastResultSchedule(t *testing.T) {
 		check(t, a.receive("switch", []byte(`{"state":"OFF"}`), false, now.UnixMilli()))
 		e.tick(context.Background(), now)
 		r := e.rules[id].LastResult
+		if runs := e.rules[id].Runs; len(runs) != 1 || runs[0].Result != r || runs[0].Failed != tc.failed {
+			t.Fatal(runs)
+		}
 		if !strings.Contains(r.Outcome, tc.outcome) || r.Failed != tc.failed || !strings.Contains(r.Reason, tc.reason) || !strings.Contains(r.Readings[0], tc.temperature+" °C") {
 			t.Fatal(r)
 		}
+	}
+}
+
+func TestCheckJournalRetention(t *testing.T) {
+	a, e := mockHome(t)
+	const id = "boiler-off.yaml"
+	check(t, e.toggle(id, true))
+	r := e.rules[id]
+	r.cfg.CheckInterval = nil
+	start := time.Date(2026, 12, 29, 12, 0, 0, 0, e.loc)
+	check(t, a.receive("switch", []byte(`{"state":"OFF","power":0}`), false, start.UnixMilli()))
+	for i := 0; i <= 60; i++ {
+		e.tick(context.Background(), start.Add(time.Duration(i)*time.Second))
+		if i == 59 {
+			saved, err := e.load(id)
+			check(t, err)
+			if len(saved.Runs) != 1 || saved.LastCheck != start.UnixMilli() {
+				t.Fatal("routine checks wrote to SQLite before the next minute")
+			}
+		}
+	}
+	saved, err := e.load(id)
+	check(t, err)
+	if len(saved.Runs) != 30 {
+		t.Fatal(len(saved.Runs))
+	}
+	for i, run := range saved.Runs {
+		if run.At != start.Add(time.Duration(60-i)*time.Second).UnixMilli() || run.Result == nil || run.Result.Reason == "" || len(run.Result.Readings) != 2 {
+			t.Fatal(i, run)
+		}
+	}
+}
+
+func TestCheckJournalDoesNotMoveLatch(t *testing.T) {
+	a, e := mockHome(t)
+	const id = "boiler-off.yaml"
+	check(t, e.toggle(id, true))
+	r := e.rules[id]
+	start := time.Now()
+	for _, m := range []int{0, 5, 10, 15} {
+		at := start.Add(time.Duration(m) * time.Minute)
+		check(t, a.receive("switch", []byte(`{"state":"ON","power":0}`), false, at.UnixMilli()))
+		e.tick(context.Background(), at)
+	}
+	if len(r.Runs) != 4 || simulatedCommands(r) != 1 || r.LatchedAt != start.Add(5*time.Minute).UnixMilli() {
+		t.Fatal(r.Runs)
+	}
+	// A new power cycle between two checks must allow firing again.
+	check(t, a.receive("switch", []byte(`{"power":100}`), false, start.Add(16*time.Minute).UnixMilli()))
+	check(t, a.receive("switch", []byte(`{"power":0}`), false, start.Add(17*time.Minute).UnixMilli()))
+	e.tick(context.Background(), start.Add(20*time.Minute))
+	if simulatedCommands(r) != 2 || len(r.Runs) != 5 {
+		t.Fatal(r.Runs)
 	}
 }

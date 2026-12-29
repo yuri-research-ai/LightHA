@@ -44,6 +44,12 @@ if(original==='false'){
  await until(`${result}?.querySelectorAll('.check-readings span').length===2`)
  assert.match(await run(`${result}.textContent`),/Реле|реле/)
  assert.match(await run(`${result}.textContent`),/Вт|Мощность неизвестна/)
+ const journal='details[data-id="boiler-off.yaml"]'
+ await click(journal+' summary')
+ const entry=`document.querySelector('${journal}[open] .rule-entry')`
+ await until(`${entry}?.querySelectorAll('.check-readings span').length===2`)
+ assert.equal(await run(`${entry}.querySelector('small').textContent`),await run(ruleCheck('last')))
+ assert.equal(await run(`${entry}.querySelector('div').innerText`),await run(`${result}.innerText`))
 }
 for(const width of [320,390,1280]){
  await c('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false})

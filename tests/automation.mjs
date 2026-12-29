@@ -66,6 +66,9 @@ try{
  const stop=(await rule('off')).LastResult
  assert.match(stop.Outcome,/подтверждено/)
  assert.match(stop.Readings.join(' '),/Реле включено.*0 Вт/)
+ const journal=(await rule('off')).Runs
+ assert.deepEqual(journal[0].Result,stop)
+ assert.ok(journal.slice(1).some(run=>run.Result.Reason && run.Result.Readings.length===2 && !run.Failed))
  await toggle('off',false)
  console.log('zero power shutoff confirmed')
  await toggle('check',true)
@@ -84,6 +87,7 @@ try{
  await until(async()=>{try{return (await rule('evening')).Valid}catch{return false}})
  assert.ok((await rule('evening')).Enabled&&(await rule('evening')).Error)
  assert.deepEqual((await rule('evening')).LastResult,heat)
+ assert.deepEqual((await rule('off')).Runs,journal)
  file('evening',sample('evening'))
  fs.unlinkSync(dir+'/rules/boiler-bad.yaml')
  await until(async()=>!(await rule('evening')).Error,75000)

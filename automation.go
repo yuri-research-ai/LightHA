@@ -25,12 +25,14 @@ type savedRule struct {
 	LastCheck  int64
 	LastResult *checkResult
 	Latched    bool
+	LatchedAt  int64
 	Runs       []runEntry
 }
 type runEntry struct {
 	At      int64
 	Message string
 	Failed  bool
+	Result  *checkResult `json:",omitempty"`
 }
 type rule struct {
 	savedRule
@@ -87,6 +89,13 @@ func (e *engine) load(id string) (*rule, error) {
 	}
 	if err = json.Unmarshal(b, &r.savedRule); err != nil {
 		return nil, err
+	}
+	// Older snapshots used the newest event as the latch timestamp.
+	if r.Latched && r.LatchedAt == 0 && len(r.Runs) > 0 {
+		r.LatchedAt = r.Runs[0].At
+	}
+	if r.LastResult != nil && len(r.Runs) > 0 && r.Runs[0].At == r.LastCheck && r.Runs[0].Result == nil {
+		r.Runs[0].Result = r.LastResult
 	}
 	if r.Source != "" {
 		r.cfg, err = decodeConfig(r.Source, e.names)
@@ -191,9 +200,12 @@ func (e *engine) reload() {
 	}
 	e.signal()
 }
-func (r *rule) record(now time.Time, msg string, failed bool) {
-	r.Runs = append([]runEntry{{now.UnixMilli(), msg, failed}}, r.Runs...)
+func (r *rule) appendRun(entry runEntry) {
+	r.Runs = append([]runEntry{entry}, r.Runs...)
 	r.Runs = r.Runs[:min(len(r.Runs), 30)]
+}
+func (r *rule) event(now time.Time, msg string) {
+	r.appendRun(runEntry{At: now.UnixMilli(), Message: msg})
 	r.status = msg
 }
 func (e *engine) toggle(id string, enabled bool) error {
@@ -229,7 +241,7 @@ func (e *engine) manual(device string, now time.Time) {
 		}
 		r.Planned = 0
 		r.Done = now.In(e.loc).Format(time.DateOnly)
-		r.record(now, "План отменён вручную", false)
+		r.event(now, "План отменён вручную")
 		if err := e.save(id, r); err != nil {
 			e.problem = err.Error()
 		}
@@ -356,7 +368,7 @@ func (r *rule) decide(now time.Time, cards map[string]Card) (fire, changed bool)
 		begin, end := atTime(now, cfg.Calculate), atTime(now, cfg.Ready)
 		if r.Planned != 0 && r.Planned < begin.UnixMilli() {
 			r.Planned = 0
-			r.record(now, "Срок предыдущего плана истёк", false)
+			r.event(now, "Срок предыдущего плана истёк")
 			changed = true
 		}
 		if r.Done == day {
@@ -365,7 +377,7 @@ func (r *rule) decide(now time.Time, cards map[string]Card) (fire, changed bool)
 		if now.Before(begin) || !now.Before(end) {
 			if r.Planned != 0 {
 				r.Planned = 0
-				r.record(now, "Время нагрева истекло", false)
+				r.event(now, "Время нагрева истекло")
 				changed = true
 			}
 			return
@@ -375,7 +387,7 @@ func (r *rule) decide(now time.Time, cards map[string]Card) (fire, changed bool)
 			r.LastResult.Reason = "Реле уже включено"
 			r.Done = day
 			r.Planned = 0
-			r.record(now, "Уже включён", false)
+			r.status = "Уже включён"
 			return false, true
 		}
 		if r.Planned > at {
@@ -392,7 +404,7 @@ func (r *rule) decide(now time.Time, cards map[string]Card) (fire, changed bool)
 			r.LastResult.Reason = fmt.Sprintf("Цель %g °C уже достигнута", cfg.Target)
 			r.Done = day
 			r.Planned = 0
-			r.record(now, "Температура уже достигнута", false)
+			r.status = "Температура уже достигнута"
 			return false, true
 		}
 		r.LastResult.Reason = fmt.Sprintf("Температура ниже %g °C, пора начинать нагрев к %s", cfg.Target, cfg.Ready)
@@ -403,7 +415,7 @@ func (r *rule) decide(now time.Time, cards map[string]Card) (fire, changed bool)
 				r.Planned = plan.UnixMilli()
 				r.LastResult.Outcome = "Расчёт выполнен"
 				r.LastResult.Reason = fmt.Sprintf("Старт в %s · до %g °C нужно %g мин нагрева при %g мин/°C", plan.Format("15:04:05"), cfg.Target, math.Round(minutes*10)/10, cfg.Minutes)
-				r.record(now, fmt.Sprintf("При %g °C включить в %s", *src.Value, plan.Format("15:04:05")), false)
+				r.status = fmt.Sprintf("При %g °C включить в %s", *src.Value, plan.Format("15:04:05"))
 				return false, true
 			}
 		}
@@ -425,16 +437,16 @@ func (r *rule) decide(now time.Time, cards map[string]Card) (fire, changed bool)
 				return
 			}
 			r.Done = key
-			r.record(now, "Условие не выполнено", false)
+			r.status = "Условие не выполнено"
 			return false, true
 		}
 	}
-	if cfg.Type == "state" && r.Latched && len(r.Runs) > 0 {
+	if cfg.Type == "state" && r.Latched {
 		// A relay or wattage change can reset a condition between checks.
 		newCycle := false
 		for _, q := range cfg.Conditions {
 			c := cards[q.id()]
-			if (q.Metric == "" && c.switched > r.Runs[0].At) || (q.Metric == "power_w" && c.wattsChanged > r.Runs[0].At) {
+			if (q.Metric == "" && c.switched > r.LatchedAt) || (q.Metric == "power_w" && c.wattsChanged > r.LatchedAt) {
 				newCycle = true
 				break
 			}
@@ -454,13 +466,14 @@ func (r *rule) decide(now time.Time, cards map[string]Card) (fire, changed bool)
 	}
 	if cfg.Type == "state" {
 		r.Latched = true
+		r.LatchedAt = at
 	} else {
 		r.Done = key
 	}
 	r.Planned = 0
 	if *dest.Enabled == cfg.on() {
 		r.LastResult.Reason = "Реле уже " + relayState(cfg.on())
-		r.record(now, "Уже в нужном состоянии", false)
+		r.status = "Уже в нужном состоянии"
 		return false, true
 	}
 	if cfg.Type != "heat_by_time" {
@@ -499,30 +512,32 @@ func (e *engine) tick(ctx context.Context, now time.Time) {
 		}
 		next := *r
 		fire, changed := next.decide(now, cards)
-		if !changed {
-			r.status = next.status
-			// Keep second-level precision in memory without writing SQLite every second.
-			if next.LastCheck != r.LastCheck {
-				checkpoint := next.LastCheck/60000 != r.LastCheck/60000
-				r.LastCheck = next.LastCheck
-				r.LastResult = next.LastResult
-				if checkpoint {
-					if err := e.save(id, r); err != nil {
-						e.problem = err.Error()
-					}
-				}
-			}
-			continue
-		}
 		dry := e.dry || next.cfg.DryRun
 		action := powerWord(next.cfg.on())
 		if fire {
 			if dry {
-				next.record(now, "Симуляция · "+action, false)
+				next.LastResult.Outcome = "Симуляция · " + action
 			} else {
-				next.record(now, action+" · отправка без подтверждения", true)
+				next.LastResult.Outcome = action + " · отправка без подтверждения"
+				next.LastResult.Failed = true
 			}
-			next.LastResult.Outcome, next.LastResult.Failed = next.Runs[0].Message, next.Runs[0].Failed
+			next.status = next.LastResult.Outcome
+		}
+		checked := next.LastResult != r.LastResult
+		if checked {
+			res := next.LastResult
+			next.appendRun(runEntry{At: next.LastCheck, Message: res.Outcome, Failed: res.Failed, Result: res})
+		}
+		if !changed {
+			// Batch routine checks in memory, checkpointing the journal once per minute.
+			checkpoint := checked && next.LastCheck/60000 != r.LastCheck/60000
+			*r = next
+			if checkpoint {
+				if err := e.save(id, r); err != nil {
+					e.problem = err.Error()
+				}
+			}
+			continue
 		}
 		// Persist the claim before publishing. Never replay a command after a crash.
 		if err := e.save(id, &next); err != nil {
@@ -536,7 +551,8 @@ func (e *engine) tick(ctx context.Context, now time.Time) {
 			if code == 204 {
 				msg = "подтверждено"
 			}
-			r.Runs[0] = runEntry{now.UnixMilli(), action + " · " + commandMessage(msg), code != 204}
+			r.Runs[0].Message = action + " · " + commandMessage(msg)
+			r.Runs[0].Failed = code != 204
 			r.status = r.Runs[0].Message
 			r.LastResult.Outcome, r.LastResult.Failed = r.status, code != 204
 			if err := e.save(id, r); err != nil {
