@@ -1,0 +1,12 @@
+name: Гостиная 1 — отопление по уличной температуре
+type: state
+dry_run: true
+check_interval: 1m
+conditions:
+  - sensor: outside
+    metric: temperature
+    sensor_below: living1
+action:
+  device: living1
+  power: true
+  else_power: false

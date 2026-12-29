@@ -14,7 +14,17 @@ type extraAction struct {
 	Device string
 	Power  *bool
 }
+type ruleAction struct {
+	Device      string
+	Power       *bool
+	ElsePower   *bool `yaml:"else_power"`
+	CopyPower   bool  `yaml:"copy_power"`
+	Setpoint    *climateValue
+	Calibration *climateValue `yaml:"local_temperature_calibration"`
+}
 type ruleConfig struct {
+	Master                 string
+	Mode                   string
 	Days                   []int
 	Windows                []struct{ Start, End string }
 	Priority, Retries      int
@@ -35,21 +45,20 @@ type ruleConfig struct {
 	Minutes       float64 `yaml:"minutes_per_degree"`
 	Schedule      []struct{ Time string }
 	Conditions    []condition
-	Action        *struct {
-		Device string
-		Power  *bool
-	}
+	Action        *ruleAction
 }
 
 type condition struct {
-	Device     string
-	Sensor     string
-	Metric     string
-	Below      *float64
-	Hysteresis float64
-	Equals     *float64
-	Power      *bool
-	For        time.Duration
+	Device      string
+	Sensor      string
+	Metric      string
+	Below       *float64
+	Above       *float64
+	SensorBelow string `yaml:"sensor_below"`
+	Hysteresis  float64
+	Equals      *float64
+	Power       *bool
+	For         time.Duration
 }
 
 func decodeConfig(body string, devices map[string]string) (ruleConfig, error) {
@@ -72,6 +81,9 @@ func (r ruleConfig) validate(devices map[string]string) error {
 	if r.Priority < 0 || r.Retries < 0 || r.Retries > 2 || r.Timeout < 0 || r.Timeout > 30*time.Second || r.Timeout > 0 && r.Timeout < time.Second || r.Cooldown < 0 || r.DailyLimit < 0 || len(r.Additional) > 5 {
 		return fmt.Errorf("неверные ограничения правила")
 	}
+	if err := r.validateAction(devices); err != nil {
+		return err
+	}
 	if r.Learn && r.Type != "heat_by_time" || r.Protective && (r.Action == nil || r.Action.Power == nil || *r.Action.Power || len(r.Additional) > 0) {
 		return fmt.Errorf("learn только для нагрева, protective только для отключения")
 	}
@@ -92,8 +104,8 @@ func (r ruleConfig) validate(devices map[string]string) error {
 		}
 		used[act.Device] = true
 	}
-	if v := r.CheckInterval; v != nil && (r.Type != "state" || *v < time.Second || *v%time.Second != 0) {
-		return fmt.Errorf("check_interval допустим только для state и должен составлять целое число секунд от 1s")
+	if v := r.CheckInterval; v != nil && (r.Type != "state" && r.Type != "reassert" || *v < time.Second || *v%time.Second != 0) {
+		return fmt.Errorf("check_interval допустим только для state или reassert и должен составлять целое число секунд от 1s")
 	}
 	if strings.TrimSpace(r.Name) == "" {
 		return fmt.Errorf("не задано name")
@@ -115,10 +127,12 @@ func (r ruleConfig) validate(devices map[string]string) error {
 		if r.Device != "" || r.Sensor != "" || r.Calculate != "" || r.Ready != "" || r.Target != 0 || r.Minutes != 0 {
 			return fmt.Errorf("параметры нагрева допустимы только для heat_by_time")
 		}
-		if r.Action == nil || r.Action.Power == nil {
-			return fmt.Errorf("требуется action с device и power")
-		}
+
 		switch r.Type {
+		case "reassert":
+			if r.CheckInterval == nil || len(r.Schedule) > 0 {
+				return fmt.Errorf("для reassert нужен check_interval без schedule")
+			}
 		case "schedule":
 			if len(r.Schedule) == 0 {
 				return fmt.Errorf("пустое расписание")
@@ -139,9 +153,20 @@ func (r ruleConfig) validate(devices map[string]string) error {
 		}
 		for i, q := range r.Conditions {
 			ok := false
+			if q.Above != nil || q.SensorBelow != "" {
+				if q.Metric != "temperature" || q.Below != nil || q.Above != nil && q.SensorBelow != "" {
+					return fmt.Errorf("условие %d: выберите один порог температуры", i+1)
+				}
+				if q.Above != nil && !finite(*q.Above) {
+					return fmt.Errorf("условие %d: неверный above", i+1)
+				}
+				if q.SensorBelow != "" && (devices[q.SensorBelow] == "" || q.SensorBelow == q.Sensor) {
+					return fmt.Errorf("условие %d: проверьте sensor_below", i+1)
+				}
+			}
 			switch q.Metric {
 			case "temperature", "humidity":
-				ok = q.Sensor != "" && q.Device == "" && q.Below != nil && !math.IsNaN(*q.Below) && !math.IsInf(*q.Below, 0) && q.For == 0 && q.Power == nil && q.Equals == nil
+				ok = q.Sensor != "" && q.Device == "" && (q.Below != nil && finite(*q.Below) || q.Above != nil || q.SensorBelow != "") && q.For == 0 && q.Power == nil && q.Equals == nil
 			case "power_w":
 				ok = q.Device != "" && q.Sensor == "" && q.Equals != nil && *q.Equals >= 0 && !math.IsInf(*q.Equals, 0) && q.Power == nil && q.Below == nil
 			case "":
@@ -172,7 +197,9 @@ func (r ruleConfig) destination() string {
 	}
 	return r.Device
 }
-func (r ruleConfig) on() bool { return r.Type == "heat_by_time" || *r.Action.Power }
+func (r ruleConfig) on() bool {
+	return r.Type == "heat_by_time" || r.Action != nil && r.Action.Power != nil && *r.Action.Power
+}
 func powerWord(v bool) string {
 	if v {
 		return "Включить"
@@ -189,6 +216,9 @@ func (r ruleConfig) describe(names map[string]string) (string, string) {
 		return "Ежедневно · расчёт в " + r.Calculate, action
 	}
 	when := "По состоянию"
+	if r.Type == "reassert" {
+		when = "Повторная установка"
+	}
 	if d := r.CheckInterval; d != nil {
 		if *d%time.Minute == 0 {
 			when += fmt.Sprintf(" · каждые %d мин", int(d.Minutes()))
@@ -212,7 +242,14 @@ func (r ruleConfig) describe(names map[string]string) (string, string) {
 			if q.Metric == "humidity" {
 				unit = "%"
 			}
-			text += fmt.Sprintf("< %g %s", *q.Below, unit)
+			switch {
+			case q.Above != nil:
+				text += fmt.Sprintf("≥ %g °C", *q.Above)
+			case q.SensorBelow != "":
+				text += "< " + names[q.SensorBelow]
+			default:
+				text += fmt.Sprintf("< %g %s", *q.Below, unit)
+			}
 			if q.Hysteresis > 0 {
 				text += fmt.Sprintf(" (гистерезис %g)", q.Hysteresis)
 			}
@@ -234,7 +271,7 @@ func (r ruleConfig) describe(names map[string]string) (string, string) {
 		}
 		parts = append(parts, text)
 	}
-	action := powerWord(r.on()) + " · " + name
+	action := r.actionDescription(names) + " · " + name
 	if len(parts) > 0 {
 		join := " и "
 		if r.Any {

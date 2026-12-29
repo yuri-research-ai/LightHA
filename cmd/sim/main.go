@@ -30,6 +30,7 @@ func catalog() []obj {
 			props = []obj{{"type": "climate", "features": []obj{
 				{"property": "local_temperature", "access": 1},
 				{"property": "current_heating_setpoint", "access": 7, "value_min": 5, "value_max": 35, "value_step": 0.5},
+				{"property": "local_temperature_calibration", "access": 7, "value_min": -10, "value_max": 10, "value_step": 0.1},
 				{"property": "system_mode", "access": 7, "values": []string{"off", "heat"}},
 				{"property": "running_state", "access": 1},
 			}}}
@@ -55,6 +56,7 @@ func main() {
 		b, _ := json.Marshal(data)
 		c.Publish(prefix+topic, 1, true, b)
 	}
+	calibration := map[string]float64{"living2": 1.5}
 	ticker := time.NewTicker(15 * time.Second)
 	for {
 		var msg message
@@ -87,6 +89,9 @@ func main() {
 			if v, ok := msg.data["current_heating_setpoint"].(float64); ok {
 				demo.Targets[i] = v
 			}
+			if offset, ok := msg.data["local_temperature_calibration"].(float64); ok {
+				calibration[name] = offset
+			}
 			if mode, ok := msg.data["system_mode"].(string); ok {
 				demo.Enabled[i] = mode == "heat"
 			}
@@ -96,7 +101,7 @@ func main() {
 				data["humidity"] = []int{0, 51, 84}[i]
 			}
 			if i >= 3 {
-				data = obj{"local_temperature": v, "current_heating_setpoint": demo.Targets[i], "system_mode": map[bool]string{true: "heat", false: "off"}[demo.Enabled[i]], "running_state": map[bool]string{true: "heat", false: "idle"}[active]}
+				data = obj{"local_temperature_calibration": calibration[name], "local_temperature": v, "current_heating_setpoint": demo.Targets[i], "system_mode": map[bool]string{true: "heat", false: "off"}[demo.Enabled[i]], "running_state": map[bool]string{true: "heat", false: "idle"}[active]}
 			}
 			send(name, data)
 		}

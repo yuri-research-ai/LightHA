@@ -397,3 +397,109 @@ func TestCheckJournalDoesNotMoveLatch(t *testing.T) {
 		t.Fatal(r.Runs)
 	}
 }
+
+func automationExample(t *testing.T, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("examples", "automations", name+".yaml"))
+	check(t, err)
+	return string(data)
+}
+
+func TestClimateConfig(t *testing.T) {
+	names := map[string]string{"boiler": "Boiler", "outside": "Outside", "living1": "Room", "living2": "Master", "living3": "Follower", "kitchen": "Kitchen", "bedroom": "Bedroom", "bathroom": "Bathroom"}
+	files, err := filepath.Glob("examples/automations/*.yaml")
+	check(t, err)
+	for _, file := range files {
+		raw, err := os.ReadFile(file)
+		check(t, err)
+		cfg, err := decodeConfig(string(raw), names)
+		check(t, err)
+		when, what := cfg.describe(names)
+		label := when + what
+		for k, part := range map[string]string{"water-heater": "≥ 50", "outdoor-gate": "иначе Выключить", "mirror": "калибровка от мастера"} {
+			if strings.Contains(file, k) && (!cfg.DryRun || !strings.Contains(label, part)) {
+				t.Fatal(file, label)
+			}
+		}
+	}
+	cut := automationExample(t, "water-heater-cutout")
+	gate := automationExample(t, "outdoor-gate-living1")
+	mirror := automationExample(t, "t3-mirror")
+	for _, test := range [][3]string{
+		{cut, "above: 50", "above: 50\n    below: 55"}, {cut, "above: 50", "above: .nan"}, {cut, "power: false", "power: true"}, {cut, "temperature", "humidity"},
+		{gate, "sensor_below: living1", "sensor_below: outside"}, {gate, "sensor_below: living1", "sensor_below: missing"}, {gate, "else_power: false", "else_power: true"},
+		{mirror, "1s", "0.5s"}, {mirror, "check_interval: 1s", ""}, {mirror, "queued", "parallel"}, {mirror, "living2", "living3"}, {mirror, "master: living2", ""}, {mirror, "setpoint: master", "setpoint: hot"}, {mirror, "copy_power: true", "copy_power: true\n  power: true"},
+	} {
+		raw := strings.Replace(test[0], test[1], test[2], 1)
+		if _, err := decodeConfig(raw, names); err == nil {
+			t.Fatalf("accepted %s", raw)
+		}
+	}
+	_, err = decodeConfig("name: literal\ntype: reassert\ncheck_interval: 2s\naction: {device: living1, power: false, setpoint: 21.5, local_temperature_calibration: -1}", names)
+	check(t, err)
+}
+
+func TestProtectiveCutout(t *testing.T) {
+	a, e := mockHome(t)
+	const id = "water-heater-cutout.yaml"
+	check(t, os.WriteFile(filepath.Join(e.dir, id), []byte(automationExample(t, "water-heater-cutout")), 0600))
+	e.reload()
+	e.dry = false
+	check(t, e.toggle(id, true))
+	now := time.Now()
+	a.ops.overrides = map[string]override{"boiler": {Until: now.Add(time.Hour).UnixMilli()}}
+	check(t, a.receive("switch", []byte(`{"state":"ON"}`), false, now.UnixMilli()))
+	for i, v := range []string{"49.99", "null", "50", "51"} {
+		at := now.Add(time.Duration(i) * time.Second)
+		check(t, a.receive("tank", []byte(`{"temperature":`+v+`}`), false, at.UnixMilli()))
+		e.tick(context.Background(), at)
+		r := e.rules[id]
+		if (i >= 2) != (simulatedCommands(r) == 1) || i == 2 && (!strings.Contains(r.LastResult.Reason, "≥ 50") || !strings.Contains(r.LastResult.Outcome, "Выключить")) {
+			t.Fatal(v, r.LastResult)
+		}
+	}
+}
+
+func TestOutdoorGate(t *testing.T) {
+	names := map[string]string{"outside": "Outside", "living1": "Room"}
+	cfg, err := decodeConfig(automationExample(t, "outdoor-gate-living1"), names)
+	check(t, err)
+	r := rule{cfg: cfg}
+	now := time.Now()
+	at := now.UnixMilli()
+	room, street, on := 21., 21., true
+	cards := map[string]Card{
+		"outside": {Config: Config{Name: "Outside"}, Value: &street, tempLive: at},
+		"living1": {Config: Config{Name: "Room"}, Value: &room, tempLive: at, powerTime: at, Enabled: &on, CanPower: true},
+	}
+	for _, id := range []string{"outside", "living1"} {
+		good := cards[id]
+		for _, missing := range []string{"null", "old", "offline"} {
+			bad := good
+			switch missing {
+			case "null":
+				bad.Value = nil
+			case "old":
+				bad.tempLive = at - 3600000
+			case "offline":
+				bad.offline = true
+			}
+			cards[id] = bad
+			if fire, _ := r.decide(now, cards); fire || r.Latched || r.LastResult.Outcome != "Проверка отложена" {
+				t.Fatal(id, missing, r.LastResult)
+			}
+		}
+		cards[id] = good
+	}
+	if fire, _ := r.decide(now, cards); !fire || *r.request.Power || !strings.Contains(r.LastResult.Reason, "≥") || len(r.LastResult.Readings) != 3 {
+		t.Fatal(r.LastResult)
+	}
+	street = 20.9
+	on = false
+	if fire, _ := r.decide(now, cards); !fire || !*r.request.Power || !strings.Contains(r.LastResult.Reason, "<") {
+		t.Fatal(r.LastResult)
+	}
+	if fire, _ := r.decide(now, cards); fire {
+		t.Fatal("repeated same branch")
+	}
+}

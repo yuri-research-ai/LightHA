@@ -27,6 +27,7 @@ type savedRule struct {
 	LastResult                                        *checkResult
 	Latched                                           bool
 	LatchedAt                                         int64
+	LatchedPower                                      bool
 	RunSeq                                            int64
 	Pause, LastFire, LastSuccess, Loaded, TargetUntil int64
 	Temporary                                         float64
@@ -42,9 +43,12 @@ type runEntry struct {
 	Result  *checkResult `json:",omitempty"`
 }
 type rule struct {
-	Runs    []runEntry
-	olderAt int64
-	pending []runEntry
+	inFlight bool
+	queued   int
+	request  Command
+	Runs     []runEntry
+	olderAt  int64
+	pending  []runEntry
 	savedRule
 	cfg       ruleConfig
 	problem   string
@@ -52,6 +56,7 @@ type rule struct {
 	nextCheck time.Time
 }
 type engine struct {
+	workers sync.WaitGroup
 	mu      sync.Mutex
 	app     *app
 	dir     string
@@ -249,6 +254,7 @@ func (e *engine) toggle(id string, enabled bool) error {
 	}
 	next := *r
 	next.Enabled = enabled
+	next.queued = 0
 	next.Planned = 0
 	next.Latched = false
 	next.nextCheck = time.Time{}
@@ -431,6 +437,8 @@ func atTime(now time.Time, clock string) time.Time {
 // schedule entry may legitimately address the same relay.
 func (r *rule) decide(now time.Time, cards map[string]Card) (fire, changed bool) {
 	cfg := r.cfg
+	on := cfg.on()
+	r.request = Command{ID: cfg.destination(), Power: &on}
 	if r.TargetUntil > now.UnixMilli() && cfg.Type == "heat_by_time" {
 		cfg.Target = r.Temporary
 	}
@@ -507,16 +515,29 @@ func (r *rule) decide(now time.Time, cards map[string]Card) (fire, changed bool)
 			}
 		}
 	}
-	if cfg.Type == "state" {
+	if cfg.Type == "state" || cfg.Type == "reassert" {
 		r.beginCheck(at, cards)
 	}
-	if ok, problem, why := r.evaluate(cards, at); !ok {
-		if problem != "" {
-			r.waiting(problem)
-			return
+	ok, problem, why := r.evaluate(cards, at)
+	if problem != "" {
+		r.waiting(problem)
+		return
+	}
+	gate := cfg.Action != nil && cfg.Action.ElsePower != nil
+	reason := ""
+	if gate {
+		q := cfg.Conditions[0]
+		if !ok {
+			on = *cfg.Action.ElsePower
 		}
+		op := "<"
+		if !ok {
+			op = "≥"
+		}
+		reason = cards[q.Sensor].Name + " " + op + " " + cards[q.SensorBelow].Name
+	} else if !ok {
 		r.LastResult.Reason = why
-		if cfg.Type == "state" {
+		if cfg.Type == "state" || cfg.Type == "reassert" {
 			changed = r.Latched
 			r.Latched = false
 			return
@@ -525,9 +546,25 @@ func (r *rule) decide(now time.Time, cards map[string]Card) (fire, changed bool)
 		r.status = "Условие не выполнено"
 		return false, true
 	}
+	climate := cfg.Action.climate() || cfg.Type == "reassert"
+	matched := false
+	if climate {
+		problem, matched = r.resolveClimate(cards, at)
+		if problem != "" {
+			r.waiting(problem)
+			return
+		}
+		if cfg.Type == "reassert" {
+			r.LastResult.Reason = "Периодическая перезапись"
+			if cfg.Master != "" {
+				r.LastResult.Reason += " · мастер " + cards[cfg.Master].Name
+			}
+			return true, true
+		}
+	}
 	if cfg.Type == "state" && r.Latched {
 		// A relay or wattage change can reset a condition between checks.
-		newCycle := false
+		newCycle := gate && (r.LatchedPower != on || dest.switched > r.LatchedAt)
 		for _, q := range cfg.Conditions {
 			c := cards[q.id()]
 			if (q.Metric == "" && c.switched > r.LatchedAt) || (q.Metric == "power_w" && c.wattsChanged > r.LatchedAt) {
@@ -537,32 +574,42 @@ func (r *rule) decide(now time.Time, cards map[string]Card) (fire, changed bool)
 		}
 		if !newCycle {
 			r.LastResult.Reason = "Уже сработала, условия с тех пор не сбрасывались"
+			if gate {
+				r.LastResult.Reason = reason + " · " + powerWord(on) + " · уже проверено"
+			}
 			return
 		}
 	}
-	if dest.Enabled == nil || dest.controlOffline || dest.offline || !dest.fresh(dest.powerTime, at) {
+	if !climate && (dest.Enabled == nil || dest.controlOffline || dest.offline || !dest.fresh(dest.powerTime, at)) {
 		r.waiting("Ожидание состояния устройства")
 		return
 	}
-	if !dest.CanPower {
+	if !climate && !dest.CanPower {
 		r.waiting("Управление недоступно")
 		return
 	}
 	if cfg.Type == "state" {
 		r.Latched = true
 		r.LatchedAt = at
+		r.LatchedPower = on
 	} else {
 		r.Done = key
 	}
 	r.Planned = 0
-	satisfied := *dest.Enabled == cfg.on()
+	satisfied := matched || !climate && *dest.Enabled == on
 	for _, act := range cfg.Additional {
 		if x := cards[act.Device].Enabled; x == nil || *x != *act.Power {
 			satisfied = false
 		}
 	}
 	if satisfied {
-		r.LastResult.Reason = "Реле уже " + relayState(cfg.on())
+		r.LastResult.Reason = "Реле уже " + relayState(on)
+		if climate {
+			r.LastResult.Reason = "Настройки термостата уже совпадают"
+		}
+		if reason != "" {
+			r.LastResult.Reason = reason + " · " + r.LastResult.Reason
+		}
 		r.status = "Уже в нужном состоянии"
 		return false, true
 	}
@@ -574,6 +621,19 @@ func (r *rule) decide(now time.Time, cards map[string]Card) (fire, changed bool)
 		if len(cfg.Conditions) == 0 {
 			r.LastResult.Reason = "Наступило время по расписанию"
 		}
+	}
+	if !cfg.Any && !gate {
+		for _, q := range cfg.Conditions {
+			if q.Above != nil {
+				r.LastResult.Reason += fmt.Sprintf(" · %s ≥ %g °C", cards[q.Sensor].Name, *q.Above)
+			}
+			if q.SensorBelow != "" {
+				r.LastResult.Reason += " · " + cards[q.Sensor].Name + " < " + cards[q.SensorBelow].Name
+			}
+		}
+	}
+	if reason != "" {
+		r.LastResult.Reason = reason
 	}
 	return true, true
 }
@@ -593,110 +653,135 @@ func (e *engine) tick(ctx context.Context, now time.Time) {
 				continue
 			}
 			r.nextCheck = now.Add(*interval)
-		}
-		e.app.mu.Lock()
-		online := e.app.connected && e.app.bridge
-		hold := e.app.ops.overrides[r.cfg.destination()]
-		for _, act := range r.cfg.Additional {
-			if v := e.app.ops.overrides[act.Device]; v.Until > hold.Until {
-				hold = v
+			if r.cfg.Type == "reassert" {
+				r.nextCheck = r.nextCheck.Truncate(time.Second)
 			}
 		}
-		cards := map[string]Card{}
-		for _, c := range e.app.cards {
-			cards[c.ID] = *c
-		}
-		e.app.mu.Unlock()
-		if !online {
-			r.status = "Нет связи с MQTT"
-			continue
-		}
-		next := *r
-		next.cfg.Minutes = e.heatRate(r, now, cards)
-		fire, changed := next.decide(now, cards)
-		next.cfg = r.cfg
-		dry := e.dry || next.cfg.DryRun
-		action := powerWord(next.cfg.on())
-		if fire {
-			why := next.block(now, hold, claimed, cards)
-			if why != "" {
-				next.LastResult.Outcome = "Не сработала"
-				next.LastResult.Reason = why
-				next.status = why
-				fire = false
-				if r.cfg.Type == "state" {
-					if !r.Skip {
-						next.Latched = r.Latched
-						next.LatchedAt = r.LatchedAt
-						changed = false
-					}
-				}
+		if r.inFlight {
+			// Queue triggers, never stale copies of the master. At most ten runs
+			// including the active one, matching HA's default queued limit.
+			if r.queued < 9 {
+				r.queued++
 			} else {
-				next.LastFire = now.UnixMilli()
-				if next.CountDay != now.Format(time.DateOnly) {
-					next.CountDay = now.Format(time.DateOnly)
-					next.Count = 0
-				}
-				next.Count++
-				if !dry {
-					for _, d := range next.cfg.actions() {
-						claimed[d.Device] = id
-					}
-				}
-			}
-		}
-		if fire {
-			if dry {
-				next.LastResult.Outcome = "Симуляция · " + action
-			} else {
-				next.LastResult.Outcome = action + " · отправка без подтверждения"
-				next.LastResult.Failed = true
-			}
-			next.status = next.LastResult.Outcome
-		}
-		checked := next.LastResult != r.LastResult
-		if checked {
-			res := next.LastResult
-			next.appendRun(runEntry{At: next.LastCheck, Message: res.Outcome, Failed: res.Failed, Result: res})
-		}
-		if !changed {
-			// Batch routine checks in memory, checkpointing the journal once per minute.
-			checkpoint := checked && next.LastCheck/60000 != r.LastCheck/60000
-			*r = next
-			if checkpoint {
-				if err := e.save(id, r); err != nil {
-					e.problem = err.Error()
-				}
+				r.status = "Очередь заполнена"
 			}
 			continue
 		}
-		// Persist the claim before publishing. Never replay a command after a crash.
-		if err := e.save(id, &next); err != nil {
-			e.problem = err.Error()
-			continue
+		e.dispatch(ctx, id, r, now, claimed)
+	}
+}
+
+// Called with e.mu held. Re-read all devices even for delayed triggers.
+func (e *engine) dispatch(ctx context.Context, id string, r *rule, now time.Time, claimed map[string]string) {
+	e.app.mu.Lock()
+	online := e.app.connected && e.app.bridge
+	hold := e.app.ops.overrides[r.cfg.destination()]
+	for _, act := range r.cfg.Additional {
+		if v := e.app.ops.overrides[act.Device]; v.Until > hold.Until {
+			hold = v
 		}
+	}
+	cards := map[string]Card{}
+	for _, c := range e.app.cards {
+		cards[c.ID] = *c
+	}
+	e.app.mu.Unlock()
+	if !online {
+		r.status = "Нет связи с MQTT"
+		return
+	}
+	next := *r
+	next.cfg.Minutes = e.heatRate(r, now, cards)
+	fire, changed := next.decide(now, cards)
+	next.cfg = r.cfg
+	dry := e.dry || next.cfg.DryRun
+	action := next.request.description()
+	if fire {
+		why := next.block(now, hold, claimed, cards)
+		if why != "" {
+			next.LastResult.Outcome = "Не сработала"
+			next.LastResult.Reason = why
+			next.status = why
+			fire = false
+			if r.cfg.Type == "state" {
+				if !r.Skip {
+					next.Latched = r.Latched
+					next.LatchedAt = r.LatchedAt
+					next.LatchedPower = r.LatchedPower
+					changed = false
+				}
+			}
+		} else {
+			next.LastFire = now.UnixMilli()
+			if next.CountDay != now.Format(time.DateOnly) {
+				next.CountDay = now.Format(time.DateOnly)
+				next.Count = 0
+			}
+			next.Count++
+			if !dry {
+				for _, d := range next.cfg.actions() {
+					claimed[d.Device] = id
+				}
+			}
+		}
+	}
+	if fire {
+		if dry {
+			next.LastResult.Outcome = "Симуляция · " + action
+		} else {
+			next.LastResult.Outcome = action + " · отправка без подтверждения"
+			next.LastResult.Failed = true
+		}
+		next.status = next.LastResult.Outcome
+	}
+	checked := next.LastResult != r.LastResult
+	if checked {
+		res := next.LastResult
+		next.appendRun(runEntry{At: next.LastCheck, Message: res.Outcome, Failed: res.Failed, Result: res})
+	}
+	if !changed {
+		// Batch routine checks in memory, checkpointing the journal once per minute.
+		checkpoint := checked && next.LastCheck/60000 != r.LastCheck/60000
 		*r = next
-		if fire && dry {
-			e.app.audit(now.UnixMilli(), r.cfg.destination(), id, r.LastResult.Outcome+" · "+r.LastResult.Reason, true)
-		}
-		if fire && !dry {
-			code, msg := e.execute(ctx, id, r.cfg, r.LastResult)
-			if code == 204 {
-				msg = "подтверждено"
-				r.LastSuccess = now.UnixMilli()
-			}
-			r.Runs[0].Message = action + " · " + commandMessage(msg)
-			r.Runs[0].Failed = code != 204
-			r.status = r.Runs[0].Message
-			r.LastResult.Outcome, r.LastResult.Failed = r.status, code != 204
-			r.pending = append(r.pending, r.Runs[0])
+		if checkpoint {
 			if err := e.save(id, r); err != nil {
-				log.Print(err)
 				e.problem = err.Error()
 			}
 		}
-		e.signal()
+		return
 	}
+	// Persist the claim before publishing. Never replay a command after a crash.
+	if err := e.save(id, &next); err != nil {
+		e.problem = err.Error()
+		return
+	}
+	*r = next
+	if fire && dry {
+		e.app.audit(now.UnixMilli(), r.cfg.destination(), id, r.LastResult.Outcome+" · "+r.LastResult.Reason, true)
+	}
+	if fire && !dry {
+		if r.cfg.Type == "reassert" {
+			r.inFlight = true
+			e.workers.Add(1)
+			go e.runQueued(ctx, id, r, *r)
+			return
+		}
+		code, msg := e.execute(ctx, id, r.cfg, r.request, r.LastResult)
+		if code == 204 {
+			msg = "подтверждено"
+			r.LastSuccess = now.UnixMilli()
+		}
+		r.Runs[0].Message = action + " · " + commandMessage(msg)
+		r.Runs[0].Failed = code != 204
+		r.status = r.Runs[0].Message
+		r.LastResult.Outcome, r.LastResult.Failed = r.status, code != 204
+		r.pending = append(r.pending, r.Runs[0])
+		if err := e.save(id, r); err != nil {
+			log.Print(err)
+			e.problem = err.Error()
+		}
+	}
+	e.signal()
 }
 func (e *engine) run(ctx context.Context) {
 	clock := time.NewTicker(time.Second)
@@ -706,6 +791,7 @@ func (e *engine) run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			e.workers.Wait()
 			e.mu.Lock()
 			for id, r := range e.rules {
 				if len(r.pending) > 0 {

@@ -1,0 +1,13 @@
+name: Защита бойлера при 50 °C
+type: state
+dry_run: true
+protective: true
+conditions:
+  - sensor: boiler
+    metric: temperature
+    above: 50
+  - device: boiler
+    power: true
+action:
+  device: boiler
+  power: false

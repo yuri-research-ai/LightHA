@@ -2,10 +2,10 @@
  {"ID":"boiler","Name":"Бойлер","Sensor":"boiler_temp","Control":"boiler_switch","Icon":"boiler","Power":"state","On":"ON","Off":"OFF"},
  {"ID":"air","Name":"Спальня","Sensor":"bedroom_air","Icon":"bed"},
  {"ID":"outside","Name":"Улица","Sensor":"outside","Icon":"snow"},
- {"ID":"living1","Name":"Гостиная 1","Sensor":"living1","Icon":"sofa"},
- {"ID":"living2","Name":"Гостиная 2","Sensor":"living2","Icon":"sofa"},
- {"ID":"living3","Name":"Гостиная 3","Sensor":"living3","Icon":"sofa"},
- {"ID":"kitchen","Name":"Кухня","Sensor":"kitchen","Icon":"cup"},
- {"ID":"bedroom","Name":"Спальня","Sensor":"bedroom","Icon":"bed"},
- {"ID":"bathroom","Name":"Ванная","Sensor":"bathroom","Icon":"bath"}
+ {"ID":"living1","Name":"Гостиная 1","Sensor":"living1","Control":"living1","Icon":"sofa"},
+ {"ID":"living2","Name":"Гостиная 2","Sensor":"living2","Control":"living2","Icon":"sofa"},
+ {"ID":"living3","Name":"Гостиная 3","Sensor":"living3","Control":"living3","Icon":"sofa"},
+ {"ID":"kitchen","Name":"Кухня","Sensor":"kitchen","Control":"kitchen","Icon":"cup"},
+ {"ID":"bedroom","Name":"Спальня","Sensor":"bedroom","Control":"bedroom","Icon":"bed"},
+ {"ID":"bathroom","Name":"Ванная","Sensor":"bathroom","Control":"bathroom","Icon":"bath"}
 ]

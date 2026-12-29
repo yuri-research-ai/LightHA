@@ -49,6 +49,17 @@ func (r *rule) evaluate(cards map[string]Card, at int64) (bool, string, string) 
 			}
 			continue
 		}
+		if q.SensorBelow != "" {
+			other := cards[q.SensorBelow]
+			if _, err := reading("temperature", other, at); err != "" {
+				missing = append(missing, other.Name+" · "+err)
+				if !r.cfg.Any {
+					break
+				}
+				continue
+			}
+			q.Below = other.Value
+		}
 		if r.Latched && q.Hysteresis > 0 {
 			x := *q.Below + q.Hysteresis
 			q.Below = &x
@@ -126,21 +137,28 @@ func (r *rule) block(now time.Time, hold override, claimed map[string]string, ca
 			return "Приоритет у " + id
 		}
 		c := cards[x.Device]
+		if x.Device == r.request.ID && r.request.climate != nil {
+			continue
+		}
 		if !c.CanPower || c.Enabled == nil || c.controlOffline || !c.fresh(c.powerTime, now.UnixMilli()) {
 			return "Недоступно устройство " + x.Device
 		}
 	}
 	return ""
 }
-func (e *engine) execute(ctx context.Context, id string, c ruleConfig, result *checkResult) (int, string) {
-	for _, x := range c.actions() {
+func (e *engine) execute(ctx context.Context, id string, c ruleConfig, command Command, result *checkResult) (int, string) {
+	for i, x := range c.actions() {
+		cmd := command
+		if i != 0 {
+			cmd = Command{ID: x.Device, Power: x.Power}
+		}
 		timeout := c.Timeout
 		if timeout == 0 {
 			timeout = 7 * time.Second
 		}
 		for i := 0; ; i++ {
 			child, cancel := context.WithTimeout(ctx, timeout)
-			code, msg := e.app.issue(child, Command{ID: x.Device, Power: x.Power}, id, result.Reason, strings.Join(result.Readings, " · "))
+			code, msg := e.app.issue(child, cmd, id, result.Reason, strings.Join(result.Readings, " · "))
 			cancel()
 			if code == 204 {
 				break
@@ -306,7 +324,7 @@ func (a *app) manage(w http.ResponseWriter, req *http.Request) {
 			if why := next.block(now, hold, nil, cards); why != "" {
 				result.Reason = why
 			} else {
-				result.Outcome = "Будет выполнено · " + powerWord(next.cfg.on())
+				result.Outcome = "Будет выполнено · " + next.request.description()
 			}
 		}
 		if !online || !r.cfg.active(now) || r.Pause > now.UnixMilli() {

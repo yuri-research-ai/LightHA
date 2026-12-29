@@ -9,8 +9,9 @@ import (
 
 // Run a private rule against observed samples. Never call tick or publish.
 type replayStream struct {
-	temp, humidity, watts [][]any
-	relay                 [][2]int64
+	temp, humidity, watts, target, calibration, mode [][]any
+	master                                           bool
+	relay                                            [][2]int64
 }
 
 func (s *replayStream) advance(c Card, at int64) Card {
@@ -40,7 +41,15 @@ func (s *replayStream) advance(c Card, at int64) Card {
 		v := ev[1] == 1
 		c.Enabled = &v
 	}
-	if c.Enabled != nil {
+	pull(&s.target, &c.Target, &c.targetAt, false)
+	pull(&s.calibration, &c.calibration, &c.calibrationAt, false)
+	if s.master {
+		var mode *float64
+		pull(&s.mode, &mode, &c.powerTime, false)
+		if mode != nil && c.Enabled != nil && (*mode == 1) != *c.Enabled {
+			c.powerTime = 0
+		}
+	} else if c.Enabled != nil {
 		c.powerTime = at
 	}
 	return c
@@ -78,7 +87,7 @@ func (a *app) replay(w http.ResponseWriter, req *http.Request) {
 	start := atTime(now.AddDate(0, 0, -days), "00:00")
 	end := atTime(now, "00:00")
 	step := time.Minute
-	if cfg.Type == "state" {
+	if cfg.Type == "state" || cfg.Type == "reassert" {
 		step = time.Second
 		if cfg.CheckInterval != nil {
 			step = *cfg.CheckInterval
@@ -92,8 +101,14 @@ func (a *app) replay(w http.ResponseWriter, req *http.Request) {
 	if cfg.Sensor != "" {
 		ids[cfg.Sensor] = true
 	}
+	if cfg.Master != "" {
+		ids[cfg.Master] = true
+	}
 	for _, cond := range cfg.Conditions {
 		ids[cond.id()] = true
+		if cond.SensorBelow != "" {
+			ids[cond.SensorBelow] = true
+		}
 	}
 	for _, d := range cfg.Additional {
 		ids[d.Device] = true
@@ -102,7 +117,7 @@ func (a *app) replay(w http.ResponseWriter, req *http.Request) {
 	a.mu.Lock()
 	for _, c := range a.cards {
 		if ids[c.ID] {
-			cards[c.ID] = Card{Config: c.Config, CanPower: true}
+			cards[c.ID] = Card{Config: c.Config, CanPower: c.CanPower, CanSet: c.CanSet, control: c.control, calibrationFeature: c.calibrationFeature}
 		}
 	}
 	a.mu.Unlock()
@@ -126,7 +141,18 @@ func (a *app) replay(w http.ResponseWriter, req *http.Request) {
 			}
 			events = append(head, events...)
 		}
-		streams[id] = &replayStream{h.Points, hum.Points, p.Points, events}
+		stream := &replayStream{temp: h.Points, humidity: hum.Points, watts: p.Points, relay: events, master: id == cfg.Master}
+		if stream.master || id == cfg.destination() && cfg.Action.climate() {
+			for key, points := range map[string]*[][]any{":target": &stream.target, ":calibration": &stream.calibration, ":mode": &stream.mode} {
+				data, err := readHistory(a.db, id+key, begin, end.UnixMilli())
+				if err != nil {
+					http.Error(w, "history", 500)
+					return
+				}
+				*points = data.Points
+			}
+		}
+		streams[id] = stream
 	}
 	r := rule{cfg: cfg}
 	result := replayResult{}
@@ -155,7 +181,7 @@ func (a *app) replay(w http.ResponseWriter, req *http.Request) {
 			}
 			r.Count++
 			if len(result.Examples) < 50 {
-				result.Examples = append(result.Examples, runEntry{At: t.UnixMilli(), Message: fmt.Sprintf("%s · %s", powerWord(cfg.on()), r.LastResult.Reason), Result: r.LastResult})
+				result.Examples = append(result.Examples, runEntry{At: t.UnixMilli(), Message: fmt.Sprintf("%s · %s", r.request.description(), r.LastResult.Reason), Result: r.LastResult})
 			}
 		}
 		if r.LastResult.Outcome == "Проверка отложена" {

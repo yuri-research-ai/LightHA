@@ -1,0 +1,12 @@
+name: Ванная — отопление по уличной температуре
+type: state
+dry_run: true
+check_interval: 1m
+conditions:
+  - sensor: outside
+    metric: temperature
+    sensor_below: bathroom
+action:
+  device: bathroom
+  power: true
+  else_power: false

@@ -287,3 +287,110 @@ func TestTimerExpiryAndLimit(t *testing.T) {
 		}
 	}
 }
+
+type mirrorClient struct {
+	mqtt.Client
+	writes chan string
+}
+
+func (m *mirrorClient) IsConnectionOpen() bool { return true }
+func (m *mirrorClient) Publish(topic string, qos byte, retain bool, payload interface{}) mqtt.Token {
+	if topic != "/living3/set" || retain {
+		panic("unexpected climate publication")
+	}
+	m.writes <- string(payload.([]byte))
+	return confirmToken{}
+}
+
+func TestQueuedMirror(t *testing.T) {
+	a, e := mockHome(t)
+	a.pending = map[string]chan string{}
+	client := &mirrorClient{writes: make(chan string, 10)}
+	a.client = client
+	a.write = true
+	a.config = []Config{a.cards[0].Config}
+	var devices []device
+	for _, id := range []string{"living2", "living3"} {
+		c := Config{ID: id, Name: id, Sensor: id, Control: id}
+		a.cards = append(a.cards, &Card{Config: c})
+		a.config = append(a.config, c)
+		e.names[id] = id
+		d := device{Name: id}
+		d.Definition.Exposes = []feature{
+			{Property: "local_temperature", Access: 1},
+			{Property: "current_heating_setpoint", Access: 7, Min: 5, Max: 35, Step: 0.5},
+			{Property: calibrationKey, Access: 7, Min: -10, Max: 10, Step: 0.1},
+			{Property: "system_mode", Access: 1, Values: []string{"heat", "off"}},
+			{Property: "state", Access: 7, Values: []string{"ON", "OFF"}},
+		}
+		devices = append(devices, d)
+	}
+	a.discover(devices)
+	if !a.cards[2].CanPower || a.cards[2].Power != "state" {
+		t.Fatal(a.cards[2])
+	}
+	const id = "t3-mirror.yaml"
+	src := automationExample(t, "t3-mirror")
+	path := filepath.Join(e.dir, id)
+	check(t, os.WriteFile(path, []byte(src), 0600))
+	e.reload()
+	e.dry = false
+	check(t, e.toggle(id, true))
+	r := e.rules[id]
+	now := time.Now().Truncate(time.Second)
+	data := []byte(`{"state":"OFF","current_heating_setpoint":22.5,"local_temperature_calibration":-1.5}`)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() { cancel(); e.workers.Wait() }()
+	tick := func(seconds int) { e.tick(ctx, now.Add(time.Duration(seconds)*time.Second)) }
+	check(t, a.receive("living2", data, true, now.UnixMilli()))
+	tick(0)
+	if r.Count != 0 || r.LastResult.Outcome != "Проверка отложена" {
+		t.Fatal(r.LastResult)
+	}
+	check(t, a.receive("living2", data, false, now.UnixMilli()))
+	check(t, a.receive("living3", data, false, now.UnixMilli()))
+	tick(1)
+	tick(2)
+	if r.Count != 2 || simulatedCommands(r) != 2 || len(client.writes) != 0 {
+		t.Fatal(r.LastResult)
+	}
+	a.cards[1].targetAt -= 3600000
+	tick(3)
+	if r.Count != 2 || !strings.Contains(r.LastResult.Reason, "уставка") {
+		t.Fatal(r.LastResult)
+	}
+	a.cards[1].targetAt = now.UnixMilli()
+	a.cards[2].calibrationFeature.Access = 1
+	tick(4)
+	if r.Count != 2 || r.LastResult.Outcome != "Проверка отложена" {
+		t.Fatal(r.LastResult)
+	}
+	a.cards[2].calibrationFeature.Access = 7
+	check(t, os.WriteFile(path, []byte(strings.Replace(src, "dry_run: true", "dry_run: false", 1)), 0600))
+	e.reload()
+	tick(5)
+	select {
+	case command := <-client.writes:
+		var payload map[string]any
+		check(t, json.Unmarshal([]byte(command), &payload))
+		if len(payload) != 3 || payload["state"] != "OFF" || payload["current_heating_setpoint"] != 22.5 || payload[calibrationKey] != -1.5 {
+			t.Fatal(command)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("missing publication")
+	}
+	tick(6)
+	check(t, a.receive("living3", []byte(`{"state":"OFF","current_heating_setpoint":22.5}`), false, now.UnixMilli()))
+	check(t, a.receive("living2", []byte(`{"local_temperature_calibration":null}`), false, now.UnixMilli()))
+	e.mu.Lock()
+	queued := r.inFlight && r.queued == 1
+	e.mu.Unlock()
+	if !queued {
+		t.Fatal("partial acknowledgement released queue")
+	}
+	check(t, a.receive("living3", []byte(`{"local_temperature_calibration":-1.5}`), false, now.UnixMilli()))
+	e.workers.Wait()
+	if r.inFlight || len(client.writes) != 0 || r.queued != 0 || r.LastResult.Outcome != "Проверка отложена" || !strings.Contains(r.Runs[1].Message, "подтверждено") {
+		t.Fatal(r.LastResult, r.Runs)
+	}
+}

@@ -51,7 +51,8 @@ await click('[data-chart="layers"]')
 await click('[data-layer="humidity"]')
 await click('#close-sheet')
 await click('#rules-tab')
-await until('document.querySelectorAll(".rule").length===3')
+const ruleCount=fs.readdirSync('examples/automations').filter(x=>x.endsWith('.yaml')).length
+await until('document.querySelectorAll(".rule").length==='+ruleCount)
 await click('[data-preview="boiler-check.yaml"]')
 await until('sheet.open && !!document.querySelector("[data-replay]")')
 await click('[data-replay]')
@@ -59,7 +60,7 @@ await until('document.querySelectorAll("#replayed .stat").length===3')
 await click('#close-sheet')
 const toggle='[data-rule="boiler-off.yaml"]'
 const original=await run(`document.querySelector('${toggle}').ariaChecked`)
-assert.equal(await run('document.querySelectorAll(".checks").length'),3)
+assert.equal(await run('document.querySelectorAll(".checks").length'),ruleCount)
 const ruleCheck=field=>`document.querySelector('${toggle}').closest('article').querySelector('.${field}-check').textContent`
 const previousCheck=await run(ruleCheck('last'))
 await click(toggle)

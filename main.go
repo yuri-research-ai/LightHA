@@ -122,15 +122,19 @@ func (a *app) send(ctx context.Context, input Command) (int, string) {
 		return 403, "read only"
 	}
 	a.mu.Lock()
-	var key, topic string
-	var value any
+	if !input.current(a.cards, time.Now().UnixMilli()) {
+		a.mu.Unlock()
+		return 409, "Данные мастера изменились или устарели"
+	}
+	var topic string
+	var fields map[string]any
 	for _, c := range a.cards {
 		if c.ID == input.ID {
-			key, value = c.command(input)
+			fields = c.fields(input)
 			topic = a.prefix + "/" + c.control + "/set"
 		}
 	}
-	if key == "" {
+	if len(fields) == 0 {
 		a.mu.Unlock()
 		return 422, "unsupported command"
 	}
@@ -155,7 +159,7 @@ func (a *app) send(ctx context.Context, input Command) (int, string) {
 	a.pending[input.ID] = ack
 	a.mu.Unlock()
 	defer func() { a.mu.Lock(); delete(a.pending, input.ID); a.mu.Unlock() }()
-	data, _ := json.Marshal(map[string]any{key: value})
+	data, _ := json.Marshal(fields)
 	// Do not queue stale heating commands through a reconnect.
 	if !a.client.IsConnectionOpen() {
 		return 503, "offline"
@@ -168,12 +172,17 @@ func (a *app) send(ctx context.Context, input Command) (int, string) {
 	if deadline, ok := ctx.Deadline(); ok {
 		duration = time.Until(deadline)
 	}
+	expected := map[string]bool{}
+	for k, v := range fields {
+		expected[fmt.Sprint(k, "=", v)] = true
+	}
 	timeout := time.NewTimer(duration)
 	defer timeout.Stop()
 	for {
 		select {
 		case result := <-ack:
-			if result == fmt.Sprint(key, "=", value) {
+			delete(expected, result)
+			if len(expected) == 0 {
 				return 204, ""
 			}
 		case <-timeout.C:

@@ -1,0 +1,11 @@
+name: Синхронизация термостата 3 с термостатом 2
+type: reassert
+dry_run: true
+mode: queued
+check_interval: 1s
+master: living2
+action:
+  device: living3
+  copy_power: true
+  setpoint: master
+  local_temperature_calibration: master

@@ -23,7 +23,10 @@ type Config struct {
 	Min, Max, Step                                                                                 float64
 }
 type Card struct {
-	HumidityAt int64
+	targetAt, calibrationAt int64
+	calibration             *float64
+	calibrationFeature      feature
+	HumidityAt              int64
 	Config
 	Value, Humidity, Target, Watts              *float64
 	WattTime                                    int64
@@ -99,6 +102,7 @@ func (a *app) discover(devs []device) {
 				f[y.Property] = y
 			}
 		}
+		c.calibrationFeature = f[calibrationKey]
 		if cfg.Temperature == "" {
 			cfg.Temperature = "temperature"
 			if cfg.Sensor == cfg.Control && f["local_temperature"].Property != "" {
@@ -113,7 +117,14 @@ func (a *app) discover(devs []device) {
 				}
 			}
 		}
-		if cfg.Setpoint != "" {
+		if cfg.Setpoint != "" || cfg.Temperature == "local_temperature" {
+			mode := f["system_mode"]
+			supportsHeat := mode.Access&2 != 0 && (len(mode.Values) == 0 || has(mode.Values, "heat") && has(mode.Values, "off"))
+			if cfg.Power == "" && !supportsHeat && f["state"].Access&2 != 0 {
+				cfg.Power = "state"
+				cfg.On = "ON"
+				cfg.Off = "OFF"
+			}
 			if cfg.Power == "" {
 				cfg.Power = "system_mode"
 				cfg.On = "heat"
@@ -164,6 +175,9 @@ func (a *app) gap(c *Card, at int64) {
 	c.Enabled = nil
 	c.Active = nil
 	c.Target = nil
+	c.calibration = nil
+	c.calibrationAt = 0
+	c.targetAt = 0
 	if err := eventDB(a.db, c.ID, at, -1); err != nil {
 		log.Print(err)
 	}
@@ -331,9 +345,22 @@ func (a *app) ingest(topic string, payload []byte, retained bool, now int64) err
 			}
 		}
 		if topic == c.control && !(retained && c.controlOffline) {
-			if c.Setpoint != "" {
-				put(c.Setpoint, ":target", &next.Target)
+			live := func(key, suffix string, value **float64, stamp *int64) {
+				if key == "" {
+					return
+				}
+				if _, ok := data[key]; !ok {
+					return
+				}
+				*stamp = 0
+				*value = nil
+				put(key, suffix, value)
+				if !retained && *value != nil {
+					*stamp = now
+				}
 			}
+			live(c.Setpoint, ":target", &next.Target, &next.targetAt)
+			live(calibrationKey, ":calibration", &next.calibration, &next.calibrationAt)
 			if _, ok := data[c.Power]; ok {
 				b := boolean(data[c.Power], c.On, c.Off)
 				if retained || b == nil {
@@ -353,6 +380,9 @@ func (a *app) ingest(topic string, payload []byte, retained bool, now int64) err
 							v = 1
 						}
 						err = recordActivity(tx, c.ID+":relay", now, v)
+						if err == nil && c.Setpoint != "" {
+							_, err = tx.Exec("INSERT INTO samples VALUES(?,?,?)", c.ID+":mode", now, v)
+						}
 					}
 				}
 				next.Enabled = b
@@ -404,7 +434,7 @@ func (a *app) ingest(topic string, payload []byte, retained bool, now int64) err
 		}
 		*c = next
 		if ack := a.pending[c.ID]; ack != nil && !retained && topic == c.control {
-			for _, k := range []string{c.Power, c.Setpoint} {
+			for _, k := range []string{c.Power, c.Setpoint, calibrationKey} {
 				if v, ok := data[k]; ok {
 					select {
 					case ack <- fmt.Sprint(k, "=", v):
@@ -447,9 +477,10 @@ func (a *app) startMQTT() {
 }
 
 type Command struct {
-	ID     string
-	Power  *bool
-	Target *float64
+	climate *climateUpdate
+	ID      string
+	Power   *bool
+	Target  *float64
 }
 
 func (c *Card) command(input Command) (string, any) {

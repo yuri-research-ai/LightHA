@@ -4,160 +4,90 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
-    "name": {
-      "type": "string",
-      "minLength": 1
-    },
-    "type": {
-      "enum": [
-        "schedule",
-        "state",
-        "heat_by_time"
-      ]
-    },
-    "dry_run": {
-      "type": "boolean"
-    },
-    "days": {
-      "type": "array",
-      "items": {
-        "type": "integer",
-        "minimum": 1,
-        "maximum": 7
-      }
-    },
+    "name": {"type":"string","minLength":1},
+    "type": {"enum":["schedule","state","heat_by_time","reassert"]},
+    "dry_run": {"type":"boolean"},
+    "days": {"type":"array","items":{"type":"integer","minimum":1,"maximum":7}},
     "windows": {
       "type": "array",
       "items": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "start": {
-            "type": "string",
-            "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
-          },
-          "end": {
-            "type": "string",
-            "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
-          }
+          "start": {"type":"string","pattern":"^([01][0-9]|2[0-3]):[0-5][0-9]$"},
+          "end": {"type":"string","pattern":"^([01][0-9]|2[0-3]):[0-5][0-9]$"}
         },
-        "required": [
-          "start",
-          "end"
-        ]
+        "required": ["start","end"]
       }
     },
-    "priority": {
-      "type": "integer",
-      "minimum": 0
-    },
-    "timeout": {
-      "type": "string",
-      "minLength": 1
-    },
-    "retries": {
-      "type": "integer",
-      "minimum": 0,
-      "maximum": 2
-    },
-    "daily_limit": {
-      "type": "integer",
-      "minimum": 0
-    },
-    "cooldown": {
-      "type": "string",
-      "minLength": 1
-    },
-    "protective": {
-      "type": "boolean"
-    },
+    "priority": {"type":"integer","minimum":0},
+    "timeout": {"type":"string","minLength":1},
+    "retries": {"type":"integer","minimum":0,"maximum":2},
+    "daily_limit": {"type":"integer","minimum":0},
+    "cooldown": {"type":"string","minLength":1},
+    "protective": {"type":"boolean"},
     "additional": {
       "type": "array",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "properties": {
-          "device": {
-            "type": "string",
-            "minLength": 1
-          },
-          "power": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "device",
-          "power"
-        ]
+        "properties": {"device":{"type":"string","minLength":1},"power":{"type":"boolean"}},
+        "required": ["device","power"]
       },
       "maxItems": 5
     },
-    "any": {
-      "type": "boolean"
-    },
-    "learn": {
-      "type": "boolean"
-    },
-    "device": {
-      "type": "string",
-      "minLength": 1
-    },
-    "sensor": {
-      "type": "string",
-      "minLength": 1
-    },
-    "calculate_at": {
-      "type": "string",
-      "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
-    },
-    "ready_at": {
-      "type": "string",
-      "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
-    },
-    "target_temperature": {
-      "type": "number",
-      "exclusiveMinimum": 0,
-      "maximum": 100
-    },
-    "minutes_per_degree": {
-      "type": "number",
-      "exclusiveMinimum": 0
-    },
-    "check_interval": {
-      "type": "string",
-      "minLength": 1
-    },
+    "any": {"type":"boolean"},
+    "learn": {"type":"boolean"},
+    "device": {"type":"string","minLength":1},
+    "sensor": {"type":"string","minLength":1},
+    "calculate_at": {"type":"string","pattern":"^([01][0-9]|2[0-3]):[0-5][0-9]$"},
+    "ready_at": {"type":"string","pattern":"^([01][0-9]|2[0-3]):[0-5][0-9]$"},
+    "target_temperature": {"type":"number","exclusiveMinimum":0,"maximum":100},
+    "minutes_per_degree": {"type":"number","exclusiveMinimum":0},
+    "check_interval": {"type":"string","minLength":1},
     "schedule": {
       "type": "array",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "properties": {
-          "time": {
-            "type": "string",
-            "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
-          }
-        },
-        "required": [
-          "time"
-        ]
+        "properties": {"time":{"type":"string","pattern":"^([01][0-9]|2[0-3]):[0-5][0-9]$"}},
+        "required": ["time"]
       }
     },
     "action": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "device": {
-          "type": "string",
-          "minLength": 1
-        },
-        "power": {
-          "type": "boolean"
-        }
+        "device": {"type":"string","minLength":1},
+        "power": {"type":"boolean"},
+        "else_power": {"type":"boolean"},
+        "copy_power": {"type":"boolean"},
+        "setpoint": {"oneOf":[{"type":"number"},{"const":"master"}]},
+        "local_temperature_calibration": {"oneOf":[{"type":"number"},{"const":"master"}]}
       },
-      "required": [
-        "device",
-        "power"
+      "required": ["device"],
+      "anyOf": [
+        {"required":["power"]},
+        {"properties":{"copy_power":{"const":true}},"required":["copy_power"]},
+        {"required":["setpoint"]},
+        {"required":["local_temperature_calibration"]}
+      ],
+      "allOf": [
+        {
+          "if": {"properties":{"copy_power":{"const":true}},"required":["copy_power"]},
+          "then": {"not":{"anyOf":[{"required":["power"]}]}}
+        },
+        {
+          "if": {"required":["else_power"]},
+          "then": {
+            "required": ["power"],
+            "not": {"anyOf":[{"required":["setpoint"]},{"required":["local_temperature_calibration"]}]},
+            "oneOf": [
+              {"properties":{"power":{"const":true},"else_power":{"const":false}}},
+              {"properties":{"power":{"const":false},"else_power":{"const":true}}}
+            ]
+          }
+        }
       ]
     },
     "conditions": {
@@ -166,84 +96,164 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "metric": {
-            "enum": [
-              "humidity",
-              "temperature",
-              "power_w"
-            ]
-          },
-          "sensor": {
+          "metric": {"enum":["humidity","temperature","power_w"]},
+          "sensor": {"type":"string","minLength":1},
+          "device": {"type":"string","minLength":1},
+          "below": {"type":"number"},
+          "hysteresis": {"type":"number","minimum":0},
+          "equals": {"type":"number","minimum":0},
+          "power": {"type":"boolean"},
+          "for": {"type":"string","minLength":1},
+          "above": {"type":"number","description":"Температура ≥ порога в °C"},
+          "sensor_below": {
             "type": "string",
-            "minLength": 1
-          },
-          "device": {
-            "type": "string",
-            "minLength": 1
-          },
-          "below": {
-            "type": "number"
-          },
-          "hysteresis": {
-            "type": "number",
-            "minimum": 0
-          },
-          "equals": {
-            "type": "number"
-          },
-          "power": {
-            "type": "boolean"
-          },
-          "for": {
-            "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "description": "Температура строго ниже температуры указанной зоны"
           }
         },
-        "required": []
+        "oneOf": [
+          {
+            "required": ["metric","sensor"],
+            "properties": {"metric":{"enum":["temperature","humidity"]}},
+            "oneOf": [
+              {"required":["below"]},
+              {
+                "required": ["above"],
+                "properties": {"metric":{"const":"temperature"},"hysteresis":{"const":0}}
+              },
+              {
+                "required": ["sensor_below"],
+                "properties": {"metric":{"const":"temperature"},"hysteresis":{"const":0}}
+              }
+            ],
+            "not": {"anyOf":[{"required":["device"]},{"required":["power"]},{"required":["equals"]}]}
+          },
+          {
+            "required": ["metric","device","equals"],
+            "properties": {"metric":{"const":"power_w"}},
+            "not": {
+              "anyOf": [
+                {"required":["sensor"]},
+                {"required":["below"]},
+                {"required":["above"]},
+                {"required":["sensor_below"]},
+                {"required":["power"]}
+              ]
+            }
+          },
+          {
+            "required": ["device","power"],
+            "not": {
+              "anyOf": [
+                {"required":["sensor"]},
+                {"required":["metric"]},
+                {"required":["below"]},
+                {"required":["above"]},
+                {"required":["sensor_below"]},
+                {"required":["equals"]}
+              ]
+            }
+          }
+        ]
       }
-    }
+    },
+    "master": {"type":"string","minLength":1},
+    "mode": {"const":"queued"}
   },
-  "required": [
-    "name",
-    "type"
-  ],
+  "required": ["name","type"],
   "oneOf": [
     {
-      "properties": {
-        "type": {
-          "const": "schedule"
-        }
-      },
-      "required": [
-        "schedule",
-        "action"
-      ]
+      "properties": {"type":{"const":"schedule"},"schedule":{"minItems":1}},
+      "required": ["schedule","action"]
+    },
+    {
+      "properties": {"type":{"const":"state"},"conditions":{"minItems":1},"schedule":{"maxItems":0}},
+      "required": ["conditions","action"]
+    },
+    {
+      "properties": {"type":{"const":"heat_by_time"}},
+      "required": ["device","sensor","calculate_at","ready_at","target_temperature","minutes_per_degree"],
+      "not": {"required":["action"]}
     },
     {
       "properties": {
-        "type": {
-          "const": "state"
-        }
+        "type": {"const":"reassert"},
+        "protective": {"const":false},
+        "additional": {"maxItems":0},
+        "schedule": {"maxItems":0}
       },
-      "required": [
-        "conditions",
-        "action"
-      ]
+      "required": ["action","check_interval"]
+    }
+  ],
+  "allOf": [
+    {"if":{"required":["mode"]},"then":{"properties":{"type":{"const":"reassert"}}}},
+    {
+      "if": {"required":["check_interval"]},
+      "then": {"properties":{"type":{"enum":["state","reassert"]}}}
     },
     {
-      "properties": {
-        "type": {
-          "const": "heat_by_time"
+      "if": {"required":["action"],"properties":{"action":{"required":["else_power"]}}},
+      "then": {
+        "properties": {
+          "type": {"const":"state"},
+          "conditions": {"maxItems":1,"items":{"required":["sensor_below"]}},
+          "additional": {"maxItems":0}
+        }
+      }
+    },
+    {
+      "if": {"required":["protective"],"properties":{"protective":{"const":true}}},
+      "then": {
+        "required": ["action"],
+        "properties": {
+          "action": {
+            "required": ["power"],
+            "properties": {"power":{"const":false}},
+            "not": {
+              "anyOf": [
+                {"required":["setpoint"]},
+                {"required":["local_temperature_calibration"]},
+                {"required":["else_power"]}
+              ]
+            }
+          },
+          "additional": {"maxItems":0}
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["action"],
+        "properties": {
+          "action": {
+            "anyOf": [
+              {"properties":{"copy_power":{"const":true}},"required":["copy_power"]},
+              {"required":["setpoint"],"properties":{"setpoint":{"const":"master"}}},
+              {
+                "required": ["local_temperature_calibration"],
+                "properties": {"local_temperature_calibration":{"const":"master"}}
+              }
+            ]
+          }
         }
       },
-      "required": [
-        "device",
-        "sensor",
-        "calculate_at",
-        "ready_at",
-        "target_temperature",
-        "minutes_per_degree"
-      ]
+      "then": {"required":["master"]},
+      "else": {"not":{"required":["master"]}}
+    },
+    {
+      "if": {
+        "required": ["action"],
+        "properties": {
+          "action": {
+            "anyOf": [
+              {"required":["setpoint"]},
+              {"required":["local_temperature_calibration"]},
+              {"required":["copy_power"],"properties":{"copy_power":{"const":true}}}
+            ]
+          }
+        }
+      },
+      "then": {"properties":{"additional":{"maxItems":0}}}
     }
   ]
 }

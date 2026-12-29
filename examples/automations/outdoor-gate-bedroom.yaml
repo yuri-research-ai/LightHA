@@ -1,0 +1,12 @@
+name: Спальня — отопление по уличной температуре
+type: state
+dry_run: true
+check_interval: 1m
+conditions:
+  - sensor: outside
+    metric: temperature
+    sensor_below: bedroom
+action:
+  device: bedroom
+  power: true
+  else_power: false

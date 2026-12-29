@@ -61,6 +61,12 @@ func (q condition) unmet(c Card, at int64) string {
 			return fmt.Sprintf("Нужна влажность ниже %g %%", *q.Below)
 		}
 	case "temperature":
+		if q.Above != nil {
+			if *c.Value < *q.Above {
+				return fmt.Sprintf("Нужна температура не ниже %g °C", *q.Above)
+			}
+			return ""
+		}
 		if *c.Value >= *q.Below {
 			return fmt.Sprintf("Нужна температура ниже %g °C", *q.Below)
 		}
@@ -107,6 +113,9 @@ func (r *rule) beginCheck(at int64, cards map[string]Card) {
 	}
 	for _, q := range r.cfg.Conditions {
 		add(q.id(), q.Metric, q.For > 0)
+		if q.SensorBelow != "" {
+			add(q.SensorBelow, "temperature", false)
+		}
 	}
 	add(r.cfg.destination(), "", false)
 	for _, act := range r.cfg.Additional {

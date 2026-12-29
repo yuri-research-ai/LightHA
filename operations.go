@@ -337,12 +337,7 @@ func (a *app) audit(at int64, id, source, msg string, ok bool) {
 }
 func (a *app) issue(ctx context.Context, c Command, source string, details ...string) (int, string) {
 	code, msg := a.send(ctx, c)
-	action := ""
-	if c.Power != nil {
-		action = powerWord(*c.Power)
-	} else if c.Target != nil {
-		action = fmt.Sprintf("Уставка %g °C", *c.Target)
-	}
+	action := c.description()
 	if code == 204 {
 		action += " · подтверждено"
 	} else {
