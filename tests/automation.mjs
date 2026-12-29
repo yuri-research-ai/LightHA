@@ -51,6 +51,10 @@ try{
  await toggle('evening',true)
  await until(async()=> (await boiler()).Enabled)
  assert.match((await rule('evening')).Runs[0].Message,/подтверждено/)
+ const heat=(await rule('evening')).LastResult
+ assert.match(heat.Outcome,/подтверждено/)
+ assert.match(heat.Readings.join(' '),/°C.*Реле выключено/)
+ assert.equal(heat.Failed,false)
  console.log('calculated start confirmed')
  await toggle('off',true)
  await until(async()=>{
@@ -59,6 +63,9 @@ try{
   return false
  })
  assert.match((await rule('off')).Runs[0].Message,/подтверждено/)
+ const stop=(await rule('off')).LastResult
+ assert.match(stop.Outcome,/подтверждено/)
+ assert.match(stop.Readings.join(' '),/Реле включено.*0 Вт/)
  await toggle('off',false)
  console.log('zero power shutoff confirmed')
  await toggle('check',true)
@@ -76,6 +83,7 @@ try{
  base=endpoint()
  await until(async()=>{try{return (await rule('evening')).Valid}catch{return false}})
  assert.ok((await rule('evening')).Enabled&&(await rule('evening')).Error)
+ assert.deepEqual((await rule('evening')).LastResult,heat)
  file('evening',sample('evening'))
  fs.unlinkSync(dir+'/rules/boiler-bad.yaml')
  await until(async()=>!(await rule('evening')).Error,75000)

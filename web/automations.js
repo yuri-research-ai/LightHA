@@ -30,7 +30,7 @@ async function refreshRules(){
   $('#rules-error').textContent=Error
   $('#rule-list').innerHTML=Rules.map(r=>{
    const id=escapeText(r.ID),name=escapeText(r.Name||r.ID)
-   const runs=r.Runs||[],last=runs[0]
+   const runs=r.Runs||[],last=runs[0],result=r.LastResult
    const status=!r.Enabled?'Выключена':r.Planned>Date.now()?'Включение запланировано на '+fmtTime(r.Planned):r.Status||'Ожидание'
    return `<article class="rule ${r.Error?'invalid':r.Enabled?'active':''}">
    <div class="row"><h2>${name}</h2>
@@ -38,12 +38,17 @@ async function refreshRules(){
    ${r.Error?`<p class="problem">${id} · ${escapeText(r.Error)}${r.Valid?'<br>Используется последняя рабочая версия.':'<br>Нет рабочей версии.'}</p>`:''}
    ${r.Valid?`<div class="when">${escapeText(r.Schedule)}${r.Dry?' · Симуляция':''}</div>
    <p>${escapeText(r.Action)}</p>
-   <div class="rule-state">${escapeText(status)}</div>
+   ${!result||!r.Enabled||r.Planned>Date.now()||r.Status==='Нет связи с MQTT'? `<div class="rule-state">${escapeText(status)}</div>`:''}
    <dl class="checks">
     <div><dt>Последняя проверка</dt><dd class="last-check">${r.LastCheck?fmtTime(r.LastCheck):'Ещё не было'}</dd></div>
     <div><dt>Следующая проверка</dt><dd class="next-check">${r.NextCheck?fmtTime(r.NextCheck):'—'}</dd></div>
    </dl>`:''}
-   ${last?`<p class="${last.Failed?'failure':'last'}">${fmtTime(last.At)} · ${escapeText(last.Message)}</p>`:''}
+   ${result?`<section class="check-result" aria-label="Результат последней проверки">
+    <strong class="${result.Failed?'failure':''}">${escapeText(result.Outcome)}</strong>
+    <div>${escapeText(result.Reason)}</div>
+    <div class="check-readings">${result.Readings.map(value=>`<span>${escapeText(value)}</span>`).join('')}</div>
+   </section>`:''}
+   ${last&&(!result||last.At>r.LastCheck||last.Failed&&last.At!==r.LastCheck)?`<p class="${last.Failed?'failure':'last'}">${fmtTime(last.At)} · ${escapeText(last.Message)}</p>`:''}
    <details data-id="${id}" ${open.has(r.ID)?'open':''}><summary>${id} · Журнал (${runs.length})</summary>
    ${runs.map(run=>`<div class="event row ${run.Failed?'failure':''}"><small>${fmtTime(run.At)}</small><span>${escapeText(run.Message)}</span></div>`).join('')}
    </details></article>`

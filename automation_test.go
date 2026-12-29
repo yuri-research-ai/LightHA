@@ -270,3 +270,60 @@ func TestCheckTimes(t *testing.T) {
 		t.Fatal("missing last check after restart")
 	}
 }
+
+func TestLastResultSnapshot(t *testing.T) {
+	a, e := mockHome(t)
+	const id = "boiler-off.yaml"
+	check(t, e.toggle(id, true))
+	now := time.Now()
+	step := func(minute int, body string) *checkResult {
+		at := now.Add(time.Duration(minute) * time.Minute)
+		check(t, a.receive("switch", []byte(body), false, at.UnixMilli()))
+		e.tick(context.Background(), at)
+		return e.rules[id].LastResult
+	}
+	first := step(0, `{"state":"ON","power":1200}`)
+	if !strings.Contains(first.Reason, "0 с из 5 мин") || !strings.Contains(first.Readings[1], "1200 Вт") {
+		t.Fatal(first)
+	}
+	if step(4, `{"power":0}`) != first || !strings.Contains(first.Readings[1], "1200 Вт") {
+		t.Fatal("MQTT changed the previous result")
+	}
+	short := step(5, `{"power":0}`)
+	if !strings.Contains(short.Reason, "1 мин из 3 мин") {
+		t.Fatal(short)
+	}
+	loaded, err := e.load(id)
+	check(t, err)
+	if loaded.LastResult.Reason != short.Reason || loaded.LastCheck != e.rules[id].LastCheck {
+		t.Fatal(loaded)
+	}
+	missing := step(10, `{"power":null}`)
+	if !strings.Contains(missing.Reason, "Нет свежей мощности") || strings.Contains(missing.Readings[1], "0 Вт") {
+		t.Fatal(missing)
+	}
+}
+
+func TestLastResultSchedule(t *testing.T) {
+	for _, tc := range []struct {
+		temperature, outcome, reason string
+		dry, failed                  bool
+	}{
+		{"45", "Не сработала", "ниже 45 °C", true, false},
+		{"44", "Симуляция", "Все условия выполнены", true, false},
+		{"44", "только для чтения", "Все условия выполнены", false, true},
+	} {
+		a, e := mockHome(t)
+		const id = "boiler-check.yaml"
+		e.dry = tc.dry
+		check(t, e.toggle(id, true))
+		now := time.Date(2026, 12, 29, 21, 45, 0, 0, e.loc)
+		check(t, a.receive("tank", []byte(`{"temperature":`+tc.temperature+`}`), false, now.UnixMilli()))
+		check(t, a.receive("switch", []byte(`{"state":"OFF"}`), false, now.UnixMilli()))
+		e.tick(context.Background(), now)
+		r := e.rules[id].LastResult
+		if !strings.Contains(r.Outcome, tc.outcome) || r.Failed != tc.failed || !strings.Contains(r.Reason, tc.reason) || !strings.Contains(r.Readings[0], tc.temperature+" °C") {
+			t.Fatal(r)
+		}
+	}
+}

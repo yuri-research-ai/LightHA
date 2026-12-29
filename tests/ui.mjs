@@ -34,11 +34,16 @@ const toggle='[data-rule="boiler-off.yaml"]'
 const original=await run(`document.querySelector('${toggle}').ariaChecked`)
 assert.equal(await run('document.querySelectorAll(".checks").length'),3)
 const ruleCheck=field=>`document.querySelector('${toggle}').closest('article').querySelector('.${field}-check').textContent`
+const previousCheck=await run(ruleCheck('last'))
 await click(toggle)
 await until(`document.querySelector('${toggle}').ariaChecked!=='${original}'`)
 if(original==='false'){
- await until(`${ruleCheck('last')}!=='Ещё не было' && ${ruleCheck('next')}!=='—'`)
+ await until(`${ruleCheck('last')}!==${JSON.stringify(previousCheck)} && ${ruleCheck('next')}!=='—'`)
  assert.notEqual(await run(ruleCheck('last')),await run(ruleCheck('next')))
+ const result=`document.querySelector('${toggle}').closest('article').querySelector('.check-result')`
+ await until(`${result}?.querySelectorAll('.check-readings span').length===2`)
+ assert.match(await run(`${result}.textContent`),/Реле|реле/)
+ assert.match(await run(`${result}.textContent`),/Вт|Мощность неизвестна/)
 }
 for(const width of [320,390,1280]){
  await c('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false})
