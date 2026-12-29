@@ -1,13 +1,14 @@
 // Configuration lives on disk. Only the persistent enable switch is editable.
 const rulesTab = $('#rules-tab')
 const rulePanel = $('#rules')
-let rulesLoading=false, rulesDirty=false
+let rulesLoading=false, rulesDirty=false,checkTimer
 function switchTab(rules){
  $('#overview').hidden=rules
  rulePanel.hidden=!rules
  rulesTab.setAttribute('aria-pressed',String(rules))
  $('#overview-tab').setAttribute('aria-pressed',String(!rules))
  if(rules)refreshRules()
+ else clearTimeout(checkTimer)
 }
 rulesTab.onclick=()=>switchTab(true)
 $('#overview-tab').onclick=()=>switchTab(false)
@@ -30,19 +31,28 @@ async function refreshRules(){
   $('#rule-list').innerHTML=Rules.map(r=>{
    const id=escapeText(r.ID),name=escapeText(r.Name||r.ID)
    const runs=r.Runs||[],last=runs[0]
-   const status=!r.Enabled?'Выключена':r.Planned?'Запланировано на '+fmtTime(r.Planned):r.Status||'Ожидание'
+   const status=!r.Enabled?'Выключена':r.Planned>Date.now()?'Включение запланировано на '+fmtTime(r.Planned):r.Status||'Ожидание'
    return `<article class="rule ${r.Error?'invalid':r.Enabled?'active':''}">
    <div class="row"><h2>${name}</h2>
    <button class="power" role="switch" aria-label="${name}" data-rule="${id}" aria-checked="${r.Enabled}" ${r.Valid?'':'disabled'}><span>${r.Enabled?'Вкл':'Выкл'}</span><i></i></button></div>
    ${r.Error?`<p class="problem">${id} · ${escapeText(r.Error)}${r.Valid?'<br>Используется последняя рабочая версия.':'<br>Нет рабочей версии.'}</p>`:''}
    ${r.Valid?`<div class="when">${escapeText(r.Schedule)}${r.Dry?' · Симуляция':''}</div>
    <p>${escapeText(r.Action)}</p>
-   <div class="rule-state">${escapeText(status)}</div>`:''}
+   <div class="rule-state">${escapeText(status)}</div>
+   <dl class="checks">
+    <div><dt>Последняя проверка</dt><dd class="last-check">${r.LastCheck?fmtTime(r.LastCheck):'Ещё не было'}</dd></div>
+    <div><dt>Следующая проверка</dt><dd class="next-check">${r.NextCheck?fmtTime(r.NextCheck):'—'}</dd></div>
+   </dl>`:''}
    ${last?`<p class="${last.Failed?'failure':'last'}">${fmtTime(last.At)} · ${escapeText(last.Message)}</p>`:''}
    <details data-id="${id}" ${open.has(r.ID)?'open':''}><summary>${id} · Журнал (${runs.length})</summary>
    ${runs.map(run=>`<div class="event row ${run.Failed?'failure':''}"><small>${fmtTime(run.At)}</small><span>${escapeText(run.Message)}</span></div>`).join('')}
    </details></article>`
   }).join('')||'<p class="empty">В каталоге автоматизаций нет файлов .yaml</p>'
+  clearTimeout(checkTimer)
+  const next=Math.min(...Rules.filter(r=>r.NextCheck).map(r=>r.NextCheck))
+  if(!rulePanel.hidden&&Number.isFinite(next)){
+   checkTimer=setTimeout(refreshRules,Math.max(1000,next-Date.now()+250))
+  }
  }catch{
   $('#rules-error').textContent='Не удалось обновить автоматизации'
  }finally{

@@ -18,12 +18,13 @@ import (
 
 // Runtime state and the last usable definition are committed together.
 type savedRule struct {
-	Source  string
-	Enabled bool
-	Done    string
-	Planned int64
-	Latched bool
-	Runs    []runEntry
+	Source    string
+	Enabled   bool
+	Done      string
+	Planned   int64
+	LastCheck int64
+	Latched   bool
+	Runs      []runEntry
 }
 type runEntry struct {
 	At      int64
@@ -149,7 +150,7 @@ func (e *engine) reload() {
 			r.problem = err.Error()
 			continue
 		}
-		next := rule{cfg: cfg, savedRule: savedRule{Source: string(data), Enabled: r.Enabled, Runs: r.Runs, Done: r.Done}}
+		next := rule{cfg: cfg, savedRule: savedRule{Source: string(data), Enabled: r.Enabled, Runs: r.Runs, Done: r.Done, LastCheck: r.LastCheck}}
 		if err = e.save(id, &next); err != nil {
 			r.problem = err.Error()
 			continue
@@ -238,17 +239,59 @@ type ruleView struct {
 	ID, Name, Schedule, Action, Error, Status string
 	Valid, Enabled, Dry                       bool
 	Planned                                   int64
+	LastCheck, NextCheck                      int64
 	Runs                                      []runEntry
+}
+
+// A scheduler tick that only waits for a due time isn't a rule check.
+func (r *rule) checkDue(now time.Time) time.Time {
+	if !r.Enabled || r.Source == "" {
+		return time.Time{}
+	}
+	nextTick := now.Add(time.Second)
+	switch r.cfg.Type {
+	case "schedule":
+		for _, s := range r.cfg.Schedule {
+			at := atTime(now, s.Time)
+			if at.After(now) {
+				return at
+			}
+			if now.Format("15:04") == s.Time && r.Done != now.Format(time.DateOnly)+" "+s.Time && nextTick.Format("15:04") == s.Time {
+				return nextTick
+			}
+		}
+		return atTime(now.AddDate(0, 0, 1), r.cfg.Schedule[0].Time)
+	case "heat_by_time":
+		if r.Done == now.Format(time.DateOnly) || !now.Before(atTime(now, r.cfg.Ready)) {
+			return atTime(now.AddDate(0, 0, 1), r.cfg.Calculate)
+		}
+		if begin := atTime(now, r.cfg.Calculate); now.Before(begin) {
+			return begin
+		}
+		if r.Planned > now.UnixMilli() {
+			return time.UnixMilli(r.Planned)
+		}
+	default:
+		if r.nextCheck.After(now) {
+			return r.nextCheck
+		}
+	}
+	return nextTick
 }
 
 func (e *engine) list() map[string]any {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	now := time.Now().In(e.loc)
 	rules := []ruleView{}
 	for id, r := range e.rules {
 		v := ruleView{ID: id, Name: r.cfg.Name, Error: r.problem, Status: r.status, Valid: r.Source != "", Enabled: r.Enabled, Dry: e.dry || r.cfg.DryRun, Planned: r.Planned, Runs: r.Runs}
 		if v.Valid {
 			v.Schedule, v.Action = r.cfg.describe(e.names)
+			v.LastCheck = r.LastCheck
+			if due := r.checkDue(now); !due.IsZero() {
+				v.NextCheck = due.UnixMilli()
+			}
 		}
 		rules = append(rules, v)
 	}
@@ -323,6 +366,7 @@ func (r *rule) decide(now time.Time, cards map[string]Card) (fire, changed bool)
 		if key == "" || r.Done == key {
 			return
 		}
+		r.LastCheck = at
 	}
 	if cfg.Type == "heat_by_time" {
 		begin, end := atTime(now, cfg.Calculate), atTime(now, cfg.Ready)
@@ -342,7 +386,11 @@ func (r *rule) decide(now time.Time, cards map[string]Card) (fire, changed bool)
 			}
 			return
 		}
+		if r.Planned <= at {
+			r.LastCheck = at
+		}
 		if dest.Enabled != nil && *dest.Enabled && fresh(dest.powerTime, at) {
+			r.LastCheck = at
 			r.Done = day
 			r.Planned = 0
 			r.record(now, "Уже включён", false)
@@ -372,6 +420,9 @@ func (r *rule) decide(now time.Time, cards map[string]Card) (fire, changed bool)
 				return false, true
 			}
 		}
+	}
+	if cfg.Type == "state" {
+		r.LastCheck = at
 	}
 	for _, q := range cfg.Conditions {
 		ok, problem := q.matches(cards[q.id()], at)
@@ -454,6 +505,16 @@ func (e *engine) tick(ctx context.Context, now time.Time) {
 		fire, changed := next.decide(now, cards)
 		if !changed {
 			r.status = next.status
+			// Keep second-level precision in memory without writing SQLite every second.
+			if next.LastCheck != r.LastCheck {
+				checkpoint := next.LastCheck/60000 != r.LastCheck/60000
+				r.LastCheck = next.LastCheck
+				if checkpoint {
+					if err := e.save(id, r); err != nil {
+						e.problem = err.Error()
+					}
+				}
+			}
 			continue
 		}
 		dry := e.dry || next.cfg.DryRun

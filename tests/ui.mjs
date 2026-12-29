@@ -30,10 +30,16 @@ assert.ok(await run('state.Demo && state.Writable'))
 const click=selector=>run(`document.querySelector('${selector}').click()`)
 await click('#rules-tab')
 await until('document.querySelectorAll(".rule").length===3')
-const toggle='[data-rule="boiler-check.yaml"]'
+const toggle='[data-rule="boiler-off.yaml"]'
 const original=await run(`document.querySelector('${toggle}').ariaChecked`)
+assert.equal(await run('document.querySelectorAll(".checks").length'),3)
+const ruleCheck=field=>`document.querySelector('${toggle}').closest('article').querySelector('.${field}-check').textContent`
 await click(toggle)
 await until(`document.querySelector('${toggle}').ariaChecked!=='${original}'`)
+if(original==='false'){
+ await until(`${ruleCheck('last')}!=='Ещё не было' && ${ruleCheck('next')}!=='—'`)
+ assert.notEqual(await run(ruleCheck('last')),await run(ruleCheck('next')))
+}
 for(const width of [320,390,1280]){
  await c('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false})
  assert.equal(await run('document.body.scrollWidth'),width)
@@ -43,6 +49,7 @@ for(const width of [320,390,1280]){
 }
 await click(toggle)
 await until(`document.querySelector('${toggle}').ariaChecked==='${original}'`)
+if(original==='false')assert.equal(await run(ruleCheck('next')),'—')
 await click('#overview-tab')
 const lines=()=>run('document.querySelectorAll(".graph .series").length')
 await click('[data-select="air"]')

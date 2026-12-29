@@ -217,3 +217,56 @@ func TestStateCheckInterval(t *testing.T) {
 		t.Fatal("unexpected legacy interval")
 	}
 }
+
+func TestCheckTimes(t *testing.T) {
+	a, e := mockHome(t)
+	const off = "boiler-off.yaml"
+	for id := range e.rules {
+		check(t, e.toggle(id, true))
+	}
+	now := time.Date(2026, 12, 31, 18, 59, 0, 0, e.loc)
+	check(t, a.receive("tank", []byte(`{"temperature":22}`), false, now.UnixMilli()))
+	check(t, a.receive("switch", []byte(`{"state":"OFF","power":0}`), false, now.UnixMilli()))
+	tick := func(at time.Time) { e.tick(context.Background(), at) }
+	tick(now)
+	tick(now.Add(time.Second))
+	state := e.rules[off]
+	if len(state.Runs) != 0 || state.LastCheck != now.UnixMilli() || !state.checkDue(now).Equal(now.Add(5*time.Minute)) {
+		t.Fatal(state)
+	}
+	check(t, e.toggle(off, false))
+	if !state.checkDue(now).IsZero() || state.LastCheck != now.UnixMilli() {
+		t.Fatal(state)
+	}
+	heat := e.rules["boiler-evening.yaml"]
+	calc := now.Add(time.Minute)
+	if heat.LastCheck != 0 || !heat.checkDue(now).Equal(calc) {
+		t.Fatal(heat)
+	}
+	tick(calc)
+	tick(calc.Add(5 * time.Minute))
+	due := calc.Add(12 * time.Minute)
+	if heat.LastCheck != calc.UnixMilli() || !heat.checkDue(calc).Equal(due) {
+		t.Fatal(heat)
+	}
+	tick(due)
+	if heat.LastCheck != due.UnixMilli() || !heat.checkDue(due).Equal(calc.AddDate(0, 0, 1)) {
+		t.Fatal(heat)
+	}
+	scheduled := e.rules["boiler-check.yaml"]
+	at := atTime(now, "21:45")
+	if scheduled.LastCheck != 0 || !scheduled.checkDue(now).Equal(at) {
+		t.Fatal(scheduled)
+	}
+	check(t, a.receive("tank", []byte(`{"temperature":51}`), false, at.UnixMilli()))
+	tick(at)
+	tick(at.Add(time.Second))
+	if scheduled.LastCheck != at.UnixMilli() || !scheduled.checkDue(at).Equal(at.AddDate(0, 0, 1)) {
+		t.Fatal(scheduled)
+	}
+	restored, err := newEngine(a, e.dir, "Europe/Moscow", true)
+	check(t, err)
+	if restored.rules[off].LastCheck != now.UnixMilli() || restored.rules["boiler-check.yaml"].LastCheck != at.UnixMilli() {
+		t.Fatal("missing last check after restart")
+	}
+}
