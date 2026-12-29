@@ -32,9 +32,10 @@ type runEntry struct {
 }
 type rule struct {
 	savedRule
-	cfg     ruleConfig
-	problem string
-	status  string
+	cfg       ruleConfig
+	problem   string
+	status    string
+	nextCheck time.Time
 }
 type engine struct {
 	mu      sync.Mutex
@@ -207,6 +208,7 @@ func (e *engine) toggle(id string, enabled bool) error {
 	next.Enabled = enabled
 	next.Planned = 0
 	next.Latched = false
+	next.nextCheck = time.Time{}
 	next.status = ""
 	if err := e.save(id, &next); err != nil {
 		return err
@@ -388,8 +390,19 @@ func (r *rule) decide(now time.Time, cards map[string]Card) (fire, changed bool)
 			return false, true
 		}
 	}
-	if cfg.Type == "state" && r.Latched {
-		return
+	if cfg.Type == "state" && r.Latched && len(r.Runs) > 0 {
+		// A relay or wattage change can reset a condition between checks.
+		newCycle := false
+		for _, q := range cfg.Conditions {
+			c := cards[q.id()]
+			if (q.Metric == "" && c.switched > r.Runs[0].At) || (q.Metric == "power_w" && c.wattsChanged > r.Runs[0].At) {
+				newCycle = true
+				break
+			}
+		}
+		if !newCycle {
+			return
+		}
 	}
 	if dest.Enabled == nil || dest.controlOffline || dest.offline || !fresh(dest.powerTime, at) {
 		r.status = "Ожидание состояния устройства"
@@ -419,6 +432,12 @@ func (e *engine) tick(ctx context.Context, now time.Time) {
 	for id, r := range e.rules {
 		if !r.Enabled || r.Source == "" {
 			continue
+		}
+		if interval := r.cfg.CheckInterval; interval != nil {
+			if now.Before(r.nextCheck) {
+				continue
+			}
+			r.nextCheck = now.Add(*interval)
 		}
 		e.app.mu.Lock()
 		online := e.app.connected && e.app.bridge

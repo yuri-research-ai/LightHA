@@ -77,11 +77,11 @@ func TestZeroPower(t *testing.T) {
 	for _, s := range []struct {
 		m    int
 		body string
-	}{{0, `{"state":"ON","power":0}`}, {4, `{"power":10}`}, {5, `{"power":0}`}, {7, `{"power":null}`}, {8, `{"power":0}`}, {10, `{"power":0}`}, {11, `{"power":0}`}, {12, `{"power":0}`}} {
+	}{{0, `{"state":"ON","power":0}`}, {4, `{"power":10}`}, {5, `{"power":0}`}, {7, `{"power":null}`}, {8, `{"power":0}`}, {10, `{"power":0}`}, {11, `{"power":0}`}, {12, `{"power":0}`}, {15, `{"power":0}`}, {20, `{"power":0}`}} {
 		now := start.Add(time.Duration(s.m) * time.Minute)
 		check(t, a.receive("switch", []byte(s.body), false, now.UnixMilli()))
 		e.tick(context.Background(), now)
-		if (s.m < 11 && len(r.Runs) != 0) || (s.m >= 11 && len(r.Runs) != 1) {
+		if (s.m < 15 && len(r.Runs) != 0) || (s.m >= 15 && len(r.Runs) != 1) {
 			t.Fatal(s, r)
 		}
 	}
@@ -175,5 +175,45 @@ func TestHeatingLimits(t *testing.T) {
 		if len(r.Runs) != 1 || !strings.Contains(r.Runs[0].Message, test.want) {
 			t.Fatal(test, r)
 		}
+	}
+}
+
+func TestStateCheckInterval(t *testing.T) {
+	a, e := mockHome(t)
+	const id = "boiler-off.yaml"
+	file := filepath.Join(e.dir, id)
+	original := e.rules[id].Source
+	change := func(d string) {
+		check(t, os.WriteFile(file, []byte(strings.Replace(original, "check_interval: 5m", "check_interval: "+d, 1)), 0600))
+		e.reload()
+	}
+	check(t, e.toggle(id, true))
+	change("10m")
+	start := time.Now()
+	for _, m := range []int{0, 5, 9, 10, 11, 12, 20} {
+		now := start.Add(time.Duration(m) * time.Minute)
+		body := `{"state":"ON","power":0}`
+		if m == 11 {
+			body = `{"state":"OFF","power":0}`
+		}
+		check(t, a.receive("switch", []byte(body), false, now.UnixMilli()))
+		e.tick(context.Background(), now)
+		if got := len(e.rules[id].Runs); got != m/10 {
+			t.Fatalf("minute %d: %d decisions", m, got)
+		}
+	}
+	change("0s")
+	if e.rules[id].problem == "" || *e.rules[id].cfg.CheckInterval != 10*time.Minute {
+		t.Fatal("invalid interval replaced valid rule")
+	}
+	change("5m")
+	if e.rules[id].problem != "" || !e.rules[id].nextCheck.IsZero() {
+		t.Fatal("timer not reset")
+	}
+	legacy := strings.Replace(original, "check_interval: 5m\n", "", 1)
+	cfg, err := decodeConfig(legacy, e.names)
+	check(t, err)
+	if cfg.CheckInterval != nil {
+		t.Fatal("unexpected legacy interval")
 	}
 }

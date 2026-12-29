@@ -11,18 +11,19 @@ import (
 )
 
 type ruleConfig struct {
-	Name       string
-	Type       string
-	DryRun     bool `yaml:"dry_run"`
-	Device     string
-	Sensor     string
-	Calculate  string  `yaml:"calculate_at"`
-	Ready      string  `yaml:"ready_at"`
-	Target     float64 `yaml:"target_temperature"`
-	Minutes    float64 `yaml:"minutes_per_degree"`
-	Schedule   []struct{ Time string }
-	Conditions []condition
-	Action     *struct {
+	Name          string
+	Type          string
+	DryRun        bool           `yaml:"dry_run"`
+	CheckInterval *time.Duration `yaml:"check_interval"`
+	Device        string
+	Sensor        string
+	Calculate     string  `yaml:"calculate_at"`
+	Ready         string  `yaml:"ready_at"`
+	Target        float64 `yaml:"target_temperature"`
+	Minutes       float64 `yaml:"minutes_per_degree"`
+	Schedule      []struct{ Time string }
+	Conditions    []condition
+	Action        *struct {
 		Device string
 		Power  *bool
 	}
@@ -55,6 +56,9 @@ func clockOK(v string) bool {
 	return len(v) == 5 && err == nil
 }
 func (r ruleConfig) validate(devices map[string]string) error {
+	if v := r.CheckInterval; v != nil && (r.Type != "state" || *v < time.Second || *v%time.Second != 0) {
+		return fmt.Errorf("check_interval допустим только для state и должен составлять целое число секунд от 1s")
+	}
 	if strings.TrimSpace(r.Name) == "" {
 		return fmt.Errorf("не задано name")
 	}
@@ -145,6 +149,13 @@ func (r ruleConfig) describe(names map[string]string) (string, string) {
 		return "Ежедневно · расчёт в " + r.Calculate, fmt.Sprintf("%s · нагреть до %g °C к %s · %g мин/°C", name, r.Target, r.Ready, r.Minutes)
 	}
 	when := "По состоянию"
+	if d := r.CheckInterval; d != nil {
+		if *d%time.Minute == 0 {
+			when += fmt.Sprintf(" · каждые %d мин", int(d.Minutes()))
+		} else {
+			when += fmt.Sprintf(" · каждые %d с", int(d.Seconds()))
+		}
+	}
 	if r.Type == "schedule" {
 		var times []string
 		for _, s := range r.Schedule {

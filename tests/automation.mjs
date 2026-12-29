@@ -25,7 +25,7 @@ fs.writeFileSync(dir+'/override.yaml',`services:
 const file=(key,source)=>fs.writeFileSync(dir+'/rules/boiler-'+key+'.yaml',source)
 const sample=key=>fs.readFileSync('examples/automations/boiler-'+key+'.yaml','utf8')
 file('evening',sample('evening').replace('19:00','11:30').replace('22:00','13:30').replace('50','90'))
-file('off',sample('off').replace('5m','2s').replace('3m','2s'))
+file('off',sample('off').replace('check_interval: 5m','check_interval: 4s').replace('for: 5m','for: 2s').replace('for: 3m','for: 2s'))
 file('check',sample('check').replace('45\n','90\n').replace('  - time: "21:45"',Array.from({length:120},(_,m)=>'  - time: "'+(12+Math.floor(m/60))+':'+String(m%60).padStart(2,'0')+'"').join('\n')))
 async function until(test,timeout=25000){
  const stop=Date.now()+timeout
