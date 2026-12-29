@@ -93,3 +93,76 @@ func TestRetainedBeforeDirectory(t *testing.T) {
 		t.Fatal("retained replay inserted historical point")
 	}
 }
+
+func TestHeatingStatusBetweenTransitions(t *testing.T) {
+	a := testApp(t)
+	c := a.cards[0]
+	const later int64 = 4 * 60 * 60 * 1000
+	send := func(ts int64, raw string) { t.Helper(); check(t, a.receive("floor", []byte(raw), false, ts)) }
+	send(1, `{"system_mode":"heat","running_state":"heat"}`)
+	send(later, `{"system_mode":"heat","local_temperature":21}`)
+	if c.Active == nil || !*c.Active || c.ActiveAt != 1 {
+		t.Fatalf("unchanged heating lost or timestamp refreshed: %+v", c)
+	}
+	send(later+1, `{"running_state":"idle"}`)
+	if c.Active == nil || *c.Active {
+		t.Fatal("idle did not clear heating")
+	}
+	send(later+2, `{"running_state":"heat"}`)
+	send(later+3, `{"system_mode":"off"}`)
+	send(later+4, `{"system_mode":"heat"}`)
+	if c.Active != nil && *c.Active {
+		t.Fatal("previous heating cycle leaked after power on")
+	}
+	send(later+5, `{"running_state":"heat"}`)
+	send(later+6, `{"running_state":null}`)
+	if c.Active != nil {
+		t.Fatal("unknown running_state still shows heating")
+	}
+	send(later+7, `{"running_state":"heat"}`)
+	check(t, a.receive("floor/availability", []byte("offline"), false, later+8))
+	if c.Active != nil || c.Enabled != nil {
+		t.Fatal("offline still shows heating")
+	}
+}
+
+func TestHeatingSnapshotAndPowerFreshness(t *testing.T) {
+	a := testApp(t)
+	check(t, a.receive("floor", []byte(`{"system_mode":"heat","running_state":"heat"}`), true, 1))
+	c := a.cards[0]
+	if c.Active == nil || !*c.Active || c.ActiveAt != 0 || c.powerTime != 0 {
+		t.Fatal("expected display-only retained heating")
+	}
+	h, err := readHistory(a.db, c.ID, 0, 10)
+	check(t, err)
+	if len(h.Events) != 0 {
+		t.Fatal("retained heating recorded")
+	}
+	a, _ = mockHome(t)
+	a.inventory = true
+	c = a.cards[0]
+	data := []byte(`{"state":"ON","power":1500}`)
+	check(t, a.receive("switch", data, true, 1))
+	if c.Watts == nil || *c.Watts != 1500 || c.WattTime != 0 {
+		t.Fatal("expected cached power")
+	}
+	if _, err := reading("power_w", *c, 2); err == "" {
+		t.Fatal("rule trusted retained power")
+	}
+	check(t, a.receive("switch", data, false, 3))
+	check(t, a.receive("switch", []byte(`{"state":"ON"}`), false, 14400000))
+	if c.Watts == nil || *c.Watts != 1500 {
+		t.Fatal("repeated ON lost last known power")
+	}
+	if _, err := reading("power_w", *c, 14400000); err == "" {
+		t.Fatal("repeated ON refreshed power for rules")
+	}
+	check(t, a.receive("switch", []byte(`{"power":0}`), false, 14400001))
+	if c.Watts == nil || *c.Watts != 0 {
+		t.Fatal("zero power ignored")
+	}
+	a.disconnect()
+	if c.Watts != nil || c.Enabled != nil {
+		t.Fatal("offline power retained")
+	}
+}

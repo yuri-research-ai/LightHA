@@ -59,9 +59,9 @@ function nearest(points,t){
 }
 function isHeating(c){
  if(!state.Online||!c.Enabled)return false
- const fresh=at=>Date.now()-at<(c.FreshMinutes||30)*60000
- if(c.Running)return c.Active===true&&fresh(c.ActiveAt)
- return c.Watts>0&&fresh(c.WattTime)
+ // Devices can report only transitions. Silence does not mean idle.
+ if(c.Running)return c.Active===true
+ return c.Watts>0
 }
 function power(c){
  if(!c.Power)return ''

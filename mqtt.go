@@ -380,13 +380,24 @@ func (a *app) ingest(topic string, payload []byte, retained bool, now int64) err
 			live(calibrationKey, ":calibration", &next.calibration, &next.calibrationAt)
 			if _, ok := data[c.Power]; ok {
 				b := boolean(data[c.Power], c.On, c.Off)
+				if b == nil || !*b {
+					next.Watts = nil
+					next.WattTime = 0
+					next.wattsChanged = 0
+					next.Active = nil
+					next.ActiveAt = 0
+				}
 				if retained || b == nil {
 					next.powerTime = 0
 					next.switched = 0
 				} else {
 					if c.Enabled == nil || *c.Enabled != *b || !c.fresh(c.powerTime, now) {
 						next.switched = now
-						next.Watts = nil
+						// A repeated ON can arrive long after the previous power report.
+						// Keep the display value, but require a new measurement for rules.
+						if c.Enabled == nil || *c.Enabled != *b {
+							next.Watts = nil
+						}
 						next.WattTime = 0
 						next.wattsChanged = 0
 					}
@@ -410,10 +421,14 @@ func (a *app) ingest(topic string, payload []byte, retained bool, now int64) err
 			}
 			if raw, exists := data[field]; exists {
 				watts, ok := raw.(float64)
-				if !ok || retained || watts < 0 {
+				if !ok || watts < 0 || retained {
 					next.Watts = nil
 					next.WattTime = 0
 					next.wattsChanged = 0
+					// A retained snapshot can inform the dashboard, never a rule or history.
+					if retained && ok && watts >= 0 {
+						next.Watts = &watts
+					}
 				} else {
 					if next.Watts == nil || *next.Watts != watts || !next.fresh(next.WattTime, now) {
 						next.wattsChanged = now
@@ -425,8 +440,12 @@ func (a *app) ingest(topic string, payload []byte, retained bool, now int64) err
 			active := boolean(data[c.Running], c.Heating, c.Idle)
 			if c.Running == "" {
 				active = boolean(data[c.Power], c.On, c.Off)
+			} else if next.Enabled != nil && !*next.Enabled {
+				// Switching off ends the cycle even without a separate idle report.
+				active = next.Enabled
 			}
 			if _, reported := data[c.Running]; reported && c.Running != "" && (active == nil || retained) {
+				next.Active = active
 				next.ActiveAt = 0
 			}
 			if active != nil {

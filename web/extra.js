@@ -48,7 +48,8 @@ function tileSummary(c){
  let min=Infinity,max=-Infinity
  for(const [,v] of ps){min=Math.min(v,min);max=Math.max(v,max)}
  const trend=old&&Math.abs(old[0]-now+3600000)<900000&&c.Value!=null&&now-c.Updated<1800000?c.Value-old[1]:null
- const heating=isHeating(c)?'<b class="trend">Нагрев</b>':''
+ const cached=!(c.Running?c.ActiveAt:c.WattTime)
+ const heating=isHeating(c)?'<b class="trend">'+(cached?'Нагрев · кэш':'Нагрев')+'</b>':''
  const hold=state.Overrides?.[c.ID]
  return `<div class="meta">${ps.length?'24 ч · '+fmt(min)+' – '+fmt(max):'Нет истории'}${trend!=null?'<span class="trend">'+(trend>0?'↑ ':trend<0?'↓ ':'→ ')+fmt(Math.abs(trend))+'/ч</span>':''}${heating}
  ${hold?.Until>now?'<br>Вручную · '+(hold.Until>now+864000000?'до отмены':full(hold.Until)):''}

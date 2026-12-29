@@ -27,19 +27,36 @@ async function until(expression){
 }
 await until('window.document.querySelectorAll(".tile").length===9 && state.Writable && card("living1").Target!=null')
 assert.ok(await run('state.Demo && state.Writable'))
-assert.ok(await run('isHeating({Enabled:true,Running:"running_state",Active:true,ActiveAt:Date.now()}) && !isHeating({Enabled:true,Running:"running_state",Active:false,ActiveAt:Date.now()}) && !isHeating({Enabled:true,Watts:0,WattTime:Date.now()})'))
+assert.ok(await run(`(()=>{
+ const old=Date.now()-4*3600000
+ const thermostat={Enabled:true,Running:'running_state',Active:true,ActiveAt:old,FreshMinutes:1}
+ const boiler={Enabled:true,Watts:1500,WattTime:old}
+ return isHeating(thermostat)&&isHeating(boiler)
+  &&!isHeating({...thermostat,Active:false})&&!isHeating({...thermostat,Enabled:false})
+  &&isHeating({...thermostat,ActiveAt:0})&&!isHeating({...thermostat,Active:null})&&!isHeating({...boiler,Watts:0})
+})()`))
 for(const dark of [false,true]){
  const color=await run(`(()=>{
-  const tile=document.querySelector('[data-select="living1"]').closest('.tile')
-  const original=tile.className, theme=document.body.className
-  document.body.classList.toggle('dark',${dark})
-  tile.style.transition='none'
-  tile.classList.add('is-heating')
-  const bg=getComputedStyle(tile).backgroundColor
-  tile.className=original
-  tile.style.transition=''
-  document.body.className=theme
-  return bg
+  const c=card('living1'),original={...c},theme=document.body.className
+  const tile=()=>document.querySelector('[data-select="living1"]').closest('.tile')
+  try{
+   document.body.classList.toggle('dark',${dark})
+   Object.assign(c,{Enabled:true,Active:true,ActiveAt:Date.now()-4*3600000})
+   render()
+   if(!tile().classList.contains('is-heating')||!tile().textContent.includes('Нагрев'))return 'missing'
+   const bg=getComputedStyle(tile()).backgroundColor
+   c.ActiveAt=0
+   render()
+   if(!tile().textContent.includes('Нагрев · кэш'))return 'cache'
+   c.Active=false
+   render()
+   if(tile().classList.contains('is-heating'))return 'stuck'
+   return bg
+  }finally{
+   Object.assign(c,original)
+   document.body.className=theme
+   render()
+  }
  })()`)
  assert.equal(color,dark?'rgb(73, 48, 29)':'rgb(255, 229, 198)')
 }
