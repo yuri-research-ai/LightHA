@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -164,5 +165,78 @@ func TestHeatingSnapshotAndPowerFreshness(t *testing.T) {
 	a.disconnect()
 	if c.Watts != nil || c.Enabled != nil {
 		t.Fatal("offline power retained")
+	}
+}
+
+func TestAvailabilityDashboard(t *testing.T) {
+	a, _ := mockHome(t)
+	a.inventory = true
+	verify := func(sensor, control bool) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		a.state(w, httptest.NewRequest("GET", "/api/state", nil))
+		var state struct {
+			Cards []struct {
+				SensorOffline, ControlOffline, CanPower bool
+				ID                                      string
+			}
+		}
+		check(t, json.Unmarshal(w.Body.Bytes(), &state))
+		c := state.Cards[0]
+		if c.ID != "boiler" || c.SensorOffline != sensor || c.ControlOffline != control || c.CanPower != (!sensor && !control) {
+			t.Fatal(c)
+		}
+	}
+	verify(false, false)
+	check(t, a.receive("tank/availability", []byte(`{"state":"offline"}`), true, 1))
+	verify(true, false)
+	check(t, a.receive("tank", []byte(`{"temperature":37}`), false, 2))
+	check(t, a.receive("tank/availability", []byte(`{"state":"unknown"}`), false, 3))
+	verify(true, false)
+	check(t, a.receive("switch/availability", []byte("offline"), false, 4))
+	verify(true, true)
+	check(t, a.receive("tank/availability", []byte("online"), false, 5))
+	check(t, a.receive("switch", []byte(`{"state":"ON","power":1500}`), true, 6))
+	verify(false, true)
+	check(t, a.receive("switch/availability", []byte(`{"state":"online"}`), false, 7))
+	check(t, a.receive("switch", []byte(`{"state":"OFF"}`), false, 8))
+	verify(false, false)
+}
+
+func TestStatusRefresh(t *testing.T) {
+	a := testApp(t)
+	a.connected = true
+	a.prefix = "z2m"
+	check(t, a.receive("bridge/state", []byte("online"), true, 1))
+	if topic, _ := a.nextStatus(); topic != "" {
+		t.Fatal("read-only published", topic)
+	}
+	a.write = true
+	topic, data := a.nextStatus()
+	if topic != "z2m/floor/get" || string(data) != `{"occupied_heating_setpoint":"","system_mode":""}` {
+		t.Fatal(topic, string(data))
+	}
+	if topic, _ = a.nextStatus(); topic != "" {
+		t.Fatal("duplicate refresh", topic)
+	}
+	check(t, a.receive("floor/availability", []byte("offline"), false, 2))
+	a.queueStatus("")
+	if topic, _ = a.nextStatus(); topic != "" {
+		t.Fatal("offline published", topic)
+	}
+	a.cards[0].thermo.compatible = true
+	check(t, a.receive("floor/availability", []byte("online"), false, 3))
+	topic, data = a.nextStatus()
+	if topic != "z2m/floor/set" || !strings.Contains(string(data), `"command":"dataQuery"`) {
+		t.Fatal(topic, string(data))
+	}
+	check(t, a.receive("floor/availability", []byte("online"), false, 4))
+	if topic, _ = a.nextStatus(); topic != "" {
+		t.Fatal("repeated online published", topic)
+	}
+	check(t, a.receive("bridge/state", []byte("offline"), false, 5))
+	check(t, a.receive("bridge/state", []byte("online"), false, 6))
+	if topic, _ = a.nextStatus(); topic != "z2m/floor/set" {
+		t.Fatal("no refresh after bridge restart", topic)
 	}
 }

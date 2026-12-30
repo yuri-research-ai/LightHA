@@ -52,6 +52,11 @@ func catalog() []obj {
 func main() {
 	opts := mqtt.NewClientOptions().AddBroker("tcp://broker:1883").SetClientID("lightha-simulator").SetWill(prefix+"bridge/state", `{"state":"offline"}`, 1, true).SetConnectRetry(true)
 	opts.SetOnConnectHandler(func(c mqtt.Client) {
+		c.Subscribe(prefix+"+/get", 1, func(_ mqtt.Client, m mqtt.Message) {
+			if !m.Retained() {
+				changes <- message{name: strings.Split(m.Topic(), "/")[1]}
+			}
+		})
 		c.Subscribe(prefix+"+/set", 1, func(_ mqtt.Client, m mqtt.Message) {
 			var data obj
 			if !m.Retained() && json.Unmarshal(m.Payload(), &data) == nil {
@@ -127,6 +132,9 @@ func main() {
 				}
 				if value, ok := programs[name]; ok {
 					data[key] = value
+				}
+				if cmd, ok := msg.data["command"].(map[string]any); ok && cmd["command"] == "dataQuery" {
+					log.Print("status query ", name)
 				}
 				if cmd, ok := msg.data["command"].(map[string]any); ok && cmd["command"] == "mcuSyncTime" {
 					log.Print("clock sync ", name)

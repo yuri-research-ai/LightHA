@@ -45,12 +45,21 @@ for(const dark of [false,true]){
    render()
    if(!tile().classList.contains('is-heating')||!tile().textContent.includes('Нагрев'))return 'missing'
    const bg=getComputedStyle(tile()).backgroundColor
+   c.ControlOffline=true
+   render()
+   if(!tile().classList.contains('is-offline')||tile().textContent.includes('Нагрев')||!tile().textContent.includes('Нет связи'))return 'missing offline state'
+   if(getComputedStyle(tile()).backgroundColor!==(${dark}?'rgb(41, 44, 48)':'rgb(229, 231, 234)'))return 'wrong offline color'
+   c.ControlOffline=false
    c.ActiveAt=0
    render()
    if(!tile().textContent.includes('Нагрев · кэш'))return 'cache'
    c.Active=false
    render()
-   if(tile().classList.contains('is-heating'))return 'stuck'
+   if(tile().classList.contains('is-heating')||tile().classList.contains('is-offline'))return 'stuck'
+   c.Enabled=false
+   c.Updated=0
+   render()
+   if(tile().classList.contains('is-offline'))return 'powered off or stale'
    return bg
   }finally{
    Object.assign(c,original)
@@ -60,6 +69,26 @@ for(const dark of [false,true]){
  })()`)
  assert.equal(color,dark?'rgb(73, 48, 29)':'rgb(255, 229, 198)')
 }
+// An open history request must not stall live availability updates.
+await until('!loading && !readingState')
+await run(`
+ window.unblockChart=null
+ window.originalRequest=request
+ window.blockedChart=new Promise(resolve=>window.unblockChart=resolve)
+ window.testOffline=false
+ request=async path=>{
+   if(path.startsWith('/api/history'))await window.blockedChart
+   const response=await window.originalRequest(path)
+   if(path==='/api/state')response.Cards.find(c=>c.ID==='living1').ControlOffline=window.testOffline
+   return response
+ }
+ refresh()
+`)
+await until('loading')
+await run('window.testOffline=true;refresh()')
+await until(`loading && document.querySelector('[data-select="living1"]').closest('.tile').classList.contains('is-offline')`)
+await run('request=window.originalRequest;window.unblockChart();refresh()')
+await until('!loading&&!readingState&&!card("living1").ControlOffline')
 const click=selector=>run(`document.querySelector('${selector}').click()`)
 for(const width of [390,1280]){
  await c('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false})

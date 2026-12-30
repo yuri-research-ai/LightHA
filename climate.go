@@ -122,6 +122,9 @@ func (cmd Command) current(cards []*Card, now int64) bool {
 func (cmd Command) description() string {
 	if m := cmd.maintenance; m != nil {
 		if m.program != nil {
+			if m.offset != nil {
+				return fmt.Sprintf("Обновить часы и расписание · поправка %+g °C", *m.offset)
+			}
 			return "Обновить часы и расписание"
 		}
 		return "Синхронизировать часы"
@@ -153,7 +156,7 @@ func validNumber(v, lo, hi, step float64) bool {
 func (c Card) fields(cmd Command) map[string]any {
 	if m := cmd.maintenance; m != nil {
 		now := time.Now()
-		if c.thermo.bht != m.bht || !c.clockReady(now.UnixMilli()) || m.program != nil && !c.programReady(now.UnixMilli(), *m.program) {
+		if c.thermo.bht != m.bht || !c.clockReady(now.UnixMilli()) || m.program != nil && (!c.programReady(now.UnixMilli(), *m.program) || !c.acceptsOffset(m.offset)) {
 			return nil
 		}
 		return m.clock(now)

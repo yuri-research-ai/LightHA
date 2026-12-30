@@ -56,6 +56,7 @@ type device struct {
 	}
 }
 type app struct {
+	statusQueue                    map[string]bool
 	ops                            operations
 	rules                          *engine
 	mu                             sync.Mutex
@@ -94,6 +95,12 @@ func (a *app) discover(devs []device) {
 		if c.control != "" && c.control != ctrl.Name {
 			c.tempLive = 0
 			a.gap(c, time.Now().UnixMilli())
+		}
+		if c.sensor != src.Name {
+			c.offline = false
+		}
+		if c.control != ctrl.Name {
+			c.controlOffline = false
 		}
 		c.sensor, c.control = src.Name, ctrl.Name
 		f := map[string]feature{}
@@ -214,6 +221,7 @@ func (a *app) disconnect() {
 	a.connected = false
 	a.bridge = false
 	a.inventory = false
+	a.statusQueue = nil
 	a.retained = nil
 	for _, c := range a.cards {
 		c.tempLive = 0
@@ -248,6 +256,9 @@ func (a *app) ingest(topic string, payload []byte, retained bool, now int64) err
 			return err
 		}
 		a.discover(list)
+		if !a.inventory {
+			a.queueStatus("")
+		}
 		a.inventory = true
 		// Retained snapshots and the device directory can arrive in either order.
 		for name, body := range a.retained {
@@ -276,6 +287,9 @@ func (a *app) ingest(topic string, payload []byte, retained bool, now int64) err
 		data = map[string]any{"state": string(payload)}
 	}
 	if topic == "bridge/state" {
+		if !a.bridge && data["state"] == "online" {
+			a.queueStatus("")
+		}
 		a.bridge = data["state"] == "online"
 		a.audit(now, "", "Zigbee2MQTT", fmt.Sprint(data["state"]), a.bridge)
 		if !a.bridge {
@@ -287,10 +301,18 @@ func (a *app) ingest(topic string, payload []byte, retained bool, now int64) err
 		a.notify()
 		return nil
 	}
+	// Only explicit Z2M availability transitions change connectivity. Cached
+	// attributes and unrelated device updates can arrive while offline.
+	if strings.HasSuffix(topic, "/availability") && data["state"] != "online" && data["state"] != "offline" {
+		return nil
+	}
 	a.observe(topic, data, now, retained)
 	for _, c := range a.cards {
 		if topic == c.sensor+"/availability" || topic == c.control+"/availability" {
 			down := data["state"] == "offline"
+			if !down && (topic == c.sensor+"/availability" && c.offline || topic == c.control+"/availability" && c.controlOffline) {
+				a.queueStatus(strings.TrimSuffix(topic, "/availability"))
+			}
 			if topic == c.sensor+"/availability" {
 				c.offline = down
 				if down {
@@ -355,7 +377,6 @@ func (a *app) ingest(topic string, payload []byte, retained bool, now int64) err
 			if _, ok := data[c.Temperature].(float64); ok && !retained {
 				next.Updated = now
 				next.tempLive = now
-				next.offline = false
 			}
 		}
 		if topic == c.control && !(retained && c.controlOffline) {
@@ -461,9 +482,6 @@ func (a *app) ingest(topic string, payload []byte, retained bool, now int64) err
 					err = recordActivity(tx, c.ID, now, v)
 				}
 			}
-			if !retained {
-				next.controlOffline = false
-			}
 		}
 		if err != nil {
 			return err
@@ -501,7 +519,7 @@ func (a *app) startMQTT() {
 	opts.SetConnectionLostHandler(func(_ mqtt.Client, err error) { log.Printf("MQTT disconnected: %v", err); a.disconnect() })
 	opts.SetDefaultPublishHandler(func(_ mqtt.Client, msg mqtt.Message) {
 		name := strings.TrimPrefix(msg.Topic(), a.prefix+"/")
-		if strings.HasSuffix(name, "/set") {
+		if strings.HasSuffix(name, "/set") || strings.HasSuffix(name, "/get") {
 			return
 		}
 		if err := a.receive(name, msg.Payload(), msg.Retained(), time.Now().UnixMilli()); err != nil {

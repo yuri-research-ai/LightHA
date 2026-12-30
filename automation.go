@@ -374,7 +374,7 @@ func (e *engine) list() map[string]any {
 		}
 		v := ruleView{ID: id, Name: r.cfg.Name, Error: r.problem, Status: r.status, Valid: r.Source != "", Enabled: r.Enabled, Dry: e.dry || r.cfg.DryRun, Planned: r.Planned, journalPage: page}
 		if v.Valid {
-			visible := r.cfg
+			visible := e.effectiveConfig(r.cfg)
 			if r.TargetUntil > now.UnixMilli() {
 				visible.Target = r.Temporary
 			}
@@ -706,10 +706,12 @@ func (e *engine) dispatch(ctx context.Context, id string, r *rule, now time.Time
 		next.ProgramAttempt = 0
 		next.Simulated = e.dry || next.cfg.DryRun
 	}
+	next.cfg = e.effectiveConfig(r.cfg)
 	next.cfg.Minutes = e.heatRate(r, now, cards)
 	fire, changed := next.decide(now, cards)
 	if fire && next.request.maintenance != nil && hold.Until > now.UnixMilli() && next.request.maintenance.program != nil && next.ClockDay != now.Format(time.DateOnly) {
 		next.request.maintenance.program = nil
+		next.request.maintenance.offset = nil
 		next.LastResult.Reason = "Суточная синхронизация · ручное управление, расписание не меняем"
 	}
 	next.cfg = r.cfg

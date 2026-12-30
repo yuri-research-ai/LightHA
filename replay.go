@@ -78,7 +78,7 @@ func (a *app) replay(w http.ResponseWriter, req *http.Request) {
 		http.NotFound(w, req)
 		return
 	}
-	cfg := src.cfg
+	cfg := e.effectiveConfig(src.cfg)
 	e.mu.Unlock()
 	if cfg.Type == "thermostat" {
 		http.Error(w, "Для сверки расписания нужен текущий режим термостата", 400)

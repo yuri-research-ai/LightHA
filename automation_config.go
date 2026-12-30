@@ -23,6 +23,7 @@ type ruleAction struct {
 	Calibration *climateValue `yaml:"local_temperature_calibration"`
 }
 type ruleConfig struct {
+	Offset                 *float64 `yaml:"local_temperature_calibration"`
 	Weekly                 *weeklyProgram
 	TimeStart              string `yaml:"time_start"`
 	Master                 string
@@ -89,8 +90,8 @@ func (r ruleConfig) validate(devices map[string]string) error {
 		}
 		return r.validateThermostat(devices)
 	}
-	if r.Weekly != nil || r.TimeStart != "" {
-		return fmt.Errorf("weekly и time_start только для thermostat")
+	if r.Weekly != nil || r.TimeStart != "" || r.Offset != nil {
+		return fmt.Errorf("weekly, local_temperature_calibration и time_start только для thermostat")
 	}
 	if err := r.validateAction(devices); err != nil {
 		return err

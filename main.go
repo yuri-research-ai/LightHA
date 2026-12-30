@@ -36,9 +36,13 @@ func reply(w http.ResponseWriter, data any) {
 }
 func (a *app) state(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
-	cards := make([]Card, len(a.cards))
+	type stateCard struct {
+		Card
+		SensorOffline, ControlOffline, Cached bool
+	}
+	cards := make([]stateCard, len(a.cards))
 	for i, c := range a.cards {
-		cards[i] = *c
+		cards[i] = stateCard{Card: *c, SensorOffline: c.offline, ControlOffline: c.controlOffline, Cached: c.Value != nil && c.tempLive == 0}
 		if c.offline {
 			cards[i].Updated = 0
 		}
@@ -176,12 +180,15 @@ func (a *app) send(ctx context.Context, input Command) (int, string) {
 		ready := false
 		now := time.Now().UnixMilli()
 		for _, c := range a.cards {
-			if c.ID == input.ID && c.thermo.bht == m.bht && topic == a.prefix+"/"+c.control+"/set" && c.programReady(now, *m.program) && a.ops.overrides[c.ID].Until <= now && a.bridge && a.connected {
+			if c.ID == input.ID && c.thermo.bht == m.bht && topic == a.prefix+"/"+c.control+"/set" && c.programReady(now, *m.program) && c.acceptsOffset(m.offset) && a.ops.overrides[c.ID].Until <= now && a.bridge && a.connected {
 				ready = true
 				// Ignore cached schedule reports received while publishing the clock.
 				ack = make(chan string, 8)
 				a.pending[input.ID] = ack
 				fields = map[string]any{c.thermo.key(): m.program.fields(m.bht)}
+				if m.offset != nil {
+					fields[calibrationKey] = *m.offset
+				}
 			}
 		}
 		a.mu.Unlock()
@@ -201,6 +208,9 @@ func (a *app) send(ctx context.Context, input Command) (int, string) {
 	expected := map[string]bool{}
 	if m := input.maintenance; m != nil {
 		expected[fmt.Sprint(*m.program)] = true
+		if m.offset != nil {
+			expected[fmt.Sprint(calibrationKey, "=", *m.offset)] = true
+		}
 	} else {
 		for k, v := range fields {
 			expected[fmt.Sprint(k, "=", v)] = true
@@ -315,6 +325,7 @@ func main() {
 		go func() { defer close(done); a.rules.run(ctx) }()
 		defer func() { cancel(); <-done }()
 	}
+	go a.refreshDevices(ctx)
 	go a.monitor(ctx)
 	if a.write {
 		go a.runTimers(ctx)

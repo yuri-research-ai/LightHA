@@ -54,6 +54,8 @@ try{
  for(const zone of ['kitchen','bedroom']){
   await toggle(zone,true)
   await until(async()=> (await rule(zone)).LastResult?.Outcome.includes('программа подтверждена'))
+  assert.match((await rule(zone)).LastResult.Outcome,/поправка подтверждена/)
+  assert.match((await rule(zone)).LastResult.Outcome,/поправка -4 °C/)
   assert.ok(docker('logs','sim').includes('clock sync '+zone))
   await toggle(zone,false)
  }

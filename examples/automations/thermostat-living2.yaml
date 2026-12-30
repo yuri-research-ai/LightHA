@@ -4,6 +4,7 @@ device: living2
 dry_run: true
 priority: 1
 check_interval: 5m
+local_temperature_calibration: -4
 weekly:
   weekdays: &daily
     - {time: "06:00", temperature: 22}

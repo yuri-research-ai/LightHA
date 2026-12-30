@@ -300,6 +300,7 @@ func (a *app) manage(w http.ResponseWriter, req *http.Request) {
 	next := *r
 	switch in.Op {
 	case "preview":
+		next.cfg = e.effectiveConfig(next.cfg)
 		a.mu.Lock()
 		cards := map[string]Card{}
 		for _, c := range a.cards {

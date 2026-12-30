@@ -98,6 +98,9 @@ func (c ruleConfig) validateThermostat(names map[string]string) error {
 	if c.Action != nil || len(c.Conditions)+len(c.Schedule)+len(c.Additional) > 0 || c.Protective || c.Learn || c.Master != "" || c.Mode != "" || c.Sensor != "" || c.Calculate != "" || c.Ready != "" || c.Target != 0 || c.Minutes != 0 || c.Any || len(c.Days)+len(c.Windows) > 0 {
 		return fmt.Errorf("лишние параметры thermostat")
 	}
+	if c.Offset != nil && (c.Weekly == nil || !finite(*c.Offset)) {
+		return fmt.Errorf("local_temperature_calibration требует weekly и числовое значение")
+	}
 	if c.Weekly != nil {
 		for i, g := range c.Weekly.groups() {
 			if len(g) != 4 {
@@ -134,6 +137,9 @@ func (c ruleConfig) describeThermostat(name string) (string, string) {
 			}
 			text += " · " + label + " " + strings.Join(slots, ", ")
 		}
+	}
+	if c.Offset != nil {
+		text += fmt.Sprintf(" · поправка %+.2g °C", *c.Offset)
 	}
 	return when, text
 }
@@ -180,6 +186,7 @@ func (s thermostatState) key() string {
 }
 
 type maintenance struct {
+	offset  *float64
 	bht     bool
 	epoch   string
 	zone    *time.Location
@@ -203,6 +210,13 @@ func (m maintenance) clock(now time.Time) map[string]any {
 }
 func (c Card) clockReady(at int64) bool {
 	return c.thermo.compatible && c.control != "" && !c.offline && !c.controlOffline && c.Enabled != nil && c.fresh(c.powerTime, at)
+}
+func (c Card) acceptsOffset(offset *float64) bool {
+	if offset == nil {
+		return true
+	}
+	f := c.calibrationFeature
+	return f.Access&2 != 0 && validNumber(*offset, f.Min, f.Max, f.Step)
 }
 func (c Card) programReady(at int64, p programData) bool {
 	if !c.clockReady(at) || !c.thermo.writable || c.thermo.mode != "auto" || !c.fresh(c.thermo.modeAt, at) {
@@ -254,10 +268,25 @@ func (r *rule) thermostatCheck(now time.Time, cards map[string]Card) (bool, bool
 		}
 		res.Readings = append(res.Readings, "Режим · "+mode, "Уставка · "+target, fmt.Sprintf("С %s по расписанию · %d °C", slot.Time, slot.Temperature))
 		expected := p.encode()
+		offset := r.cfg.Offset
+		known := c.calibration != nil && c.fresh(c.calibrationAt, at)
+		if offset != nil {
+			actual := "нет данных"
+			if known {
+				actual = fmt.Sprintf("%+g °C", *c.calibration)
+			}
+			res.Readings = append(res.Readings, fmt.Sprintf("Поправка · %s · задано %+g °C", actual, *offset))
+		}
 		switch {
 		case !freshMode || s.mode != "auto":
 			reason = "Режим " + mode + " · расписание не меняем"
 			if !due && (!freshMode || s.mode != "manual") {
+				r.waiting(reason)
+				return false, false
+			}
+		case !c.acceptsOffset(offset):
+			reason = "Поправка недоступна для записи или не соответствует диапазону и шагу Z2M"
+			if !due {
 				r.waiting(reason)
 				return false, false
 			}
@@ -270,6 +299,10 @@ func (r *rule) thermostatCheck(now time.Time, cards map[string]Card) (bool, bool
 		default:
 			mismatch := ""
 			switch {
+			case offset != nil && known && *c.calibration != *offset:
+				mismatch = "Поправка отличается от заданной"
+			case offset != nil && !known && r.Installed != expected:
+				mismatch = "Первичная загрузка расписания и поправки"
 			case s.program != nil && c.fresh(s.programAt, at) && *s.program != expected:
 				mismatch = "Программа устройства отличается"
 			case *c.Enabled && freshTarget && *c.Target != float64(slot.Temperature) && now.Sub(start) >= 3*time.Minute:
@@ -293,6 +326,7 @@ func (r *rule) thermostatCheck(now time.Time, cards map[string]Card) (bool, bool
 				if r.ProgramAttempt == 0 || at-r.ProgramAttempt >= time.Hour.Milliseconds() {
 					res.Reason = reason
 					r.request.maintenance.program = &expected
+					r.request.maintenance.offset = offset
 					return true, true
 				}
 				reason += " · повторная загрузка не чаще раза в час"
@@ -319,7 +353,32 @@ func (cmd Command) confirmation() string {
 		if m.program == nil {
 			return "команда времени отправлена в MQTT"
 		}
+		if m.offset != nil {
+			return "время отправлено · программа подтверждена Z2M, поправка подтверждена"
+		}
 		return "время отправлено · программа подтверждена Z2M"
 	}
 	return "подтверждено"
+}
+
+// A thermostat with its own offset must not have it overwritten every
+// second by the mirror. A simulation never changes a live mirror.
+func (e *engine) effectiveConfig(cfg ruleConfig) ruleConfig {
+	a := cfg.Action
+	if cfg.Type != "reassert" || a == nil || a.Calibration == nil || !a.Calibration.master || (!a.CopyPower && a.Power == nil && a.Setpoint == nil) {
+		return cfg
+	}
+	for _, r := range e.rules {
+		if !r.Enabled || r.cfg.Type != "thermostat" || r.cfg.Device != a.Device || r.cfg.Offset == nil || (r.cfg.DryRun && !cfg.DryRun && !e.dry) {
+			continue
+		}
+		action := *a
+		action.Calibration = nil
+		cfg.Action = &action
+		if !action.CopyPower && (action.Setpoint == nil || !action.Setpoint.master) {
+			cfg.Master = ""
+		}
+		break
+	}
+	return cfg
 }

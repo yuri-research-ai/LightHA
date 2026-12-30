@@ -17,7 +17,7 @@ const palette=['#bd4b18','#086ea4','#764ab8','#38702d','#b23472','#027971','#946
 const color=i=>palette[i]||`hsl(${i*137.5%360} 65% 36%)`
 const busy=new Set()
 function age(t){
- if(!t)return 'Нет связи'
+ if(!t)return 'Ждём данные'
  const minutes=Math.floor((Date.now()-t)/60000)
  if(minutes<=0)return '< 1 мин'
  if(minutes<60)return minutes+' мин назад'
@@ -57,8 +57,22 @@ function nearest(points,t){
  const p=prev&&t-prev[0]<points[a][0]-t?prev:points[a]
  if(p[2]?t>=p[0]&&t<p[0]+p[2]:Math.abs(p[0]-t)<=3600000)return p
 }
+function offlineLabel(c){
+ if(!state.Online)return 'Нет связи с MQTT'
+ if(c.SensorOffline&&c.ControlOffline)return 'Нет связи'
+ if(c.SensorOffline)return c.Control&&c.Control!==c.Sensor?'Нет связи с датчиком':'Нет связи'
+ if(c.ControlOffline)return c.Icon==='boiler'?'Нет связи с реле':'Нет связи'
+ return ''
+}
+function cardStatus(c){
+ const offline=offlineLabel(c)
+ if(offline)return '<small class="offline-label">'+offline+'</small>'
+ if(c.Cached)return '<small>Кэш'+(c.Updated?' · '+escapeText(age(c.Updated)):'')+'</small>'
+ const stale=c.Updated&&Date.now()-c.Updated>(c.FreshMinutes||30)*60000
+ return '<small class="'+(stale?'stale':'')+'">'+escapeText(age(c.Updated))+'</small>'
+}
 function isHeating(c){
- if(!state.Online||!c.Enabled)return false
+ if(offlineLabel(c)||!c.Enabled)return false
  // Devices can report only transitions. Silence does not mean idle.
  if(c.Running)return c.Active===true
  return c.Watts>0
@@ -82,12 +96,12 @@ function render(){
  const label=state.Online?(state.Writable?'В сети':'Только чтение'):'Нет связи с MQTT'
  $('.stamp').textContent=(state.Demo?'Демо · ':'')+label
  $('.stamp').classList.toggle('down',!state.Online)
- $('footer').textContent=(state.Demo?'Изолированный стенд · ':'')+'Время местное · Оранжевый — идёт нагрев · Зелёный — питание включено · Штриховка — нет данных'
+ $('footer').textContent=(state.Demo?'Изолированный стенд · ':'')+'Время местное · Оранжевый — идёт нагрев · Зелёный — питание включено · Серый — нет связи · Штриховка — нет данных'
  $('.tabs').innerHTML=[6,24,168,720,0,8760,26280,35040].map(h=>`<button aria-pressed="${hours===h}" data-period="${h}">${periods[h]}</button>`).join('')+`<button data-range aria-pressed="${!!custom}">Свой период</button>`
- $('.grid').innerHTML=state.Cards.map(c=>`<div class="tile${isHeating(c)?" is-heating":""}"><button class="sensor" aria-pressed="${selected.has(c.ID)}" data-select="${c.ID}">
+ $('.grid').innerHTML=state.Cards.map(c=>`<div class="tile${offlineLabel(c)?" is-offline":isHeating(c)?" is-heating":""}"><button class="sensor" aria-pressed="${selected.has(c.ID)}" data-select="${c.ID}">
  <span class="name"><span class="icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="${icons[c.Icon]||icons.bed}"/></svg></span>${escapeText(c.Name)}</span>
- <small class="${Date.now()-c.Updated>(c.FreshMinutes||30)*60000?'stale':''}">${escapeText(age(c.Updated))}</small>
- <span class="val">${c.Setpoint?'<em>Сейчас</em>':''}${fmt(c.Value)}</span>${plot([{points:dayPoints(c),tone:"currentColor"}],false,Date.now()-86400000,Date.now())}
+ ${cardStatus(c)}
+ <span class="val">${c.SensorOffline||c.Cached||!state.Online?'<em>Последнее</em>':c.Setpoint?'<em>Сейчас</em>':''}${fmt(c.Value)}</span>${plot([{points:dayPoints(c),tone:"currentColor"}],false,Date.now()-86400000,Date.now())}
  ${c.Watts==null?'':'<span class="hum">'+c.Watts+' Вт</span>'}
  ${c.Humidity==null?'':'<span class="hum">Влажность '+c.Humidity+'%</span>'}</button>
  ${tileSummary(c)}
@@ -147,7 +161,7 @@ function detail(){
  <div class="zoom-buttons"><button data-zoom="2" aria-label="Отдалить" ${zoom?'':'disabled'}>−</button><button data-zoom="0" ${zoom?'':'disabled'}>Сбросить</button><button data-zoom="0.5" aria-label="Приблизить" ${span<=60000?'disabled':''}>+</button></div>
  </div>
  <div class="cursor-time">${chosen.length} из ${series.length} · Масштаб колесом или двумя пальцами</div>
- ${c?.Power?`<div class="controlrow"><div class="readings"><span><em>Сейчас</em>${fmt(c.Value)}</span>${c.Setpoint?'<span><em>Задано</em>'+fmt(c.Target)+'</span>':''}</div>${power(c)}</div>`:''}
+ ${c?.Power?`<div class="controlrow"><div class="readings"><span><em>${offlineLabel(c)||"Сейчас"}</em>${fmt(c.Value)}</span>${c.Setpoint?'<span><em>Задано</em>'+fmt(c.Target)+'</span>':''}</div>${power(c)}</div>`:''}
  `
  $('.graph').innerHTML=`${plot(chosen,true,from,to)}<div class="tip"><span></span></div>`
  $('.chart-bottom').innerHTML=`
@@ -198,7 +212,7 @@ function notice(text){
  noticeTimer=setTimeout(()=>$('#notice').textContent='',6000)
 }
 async function request(path){
- const r=await fetch(path)
+ const r=await fetch(path,{signal:AbortSignal.timeout(path==='/api/state'?8000:30000)})
  if(!r.ok)throw Error(r.status)
  return r.json()
 }
@@ -210,13 +224,36 @@ function startOfPeriod(end){
  d.setUTCDate(Math.min(day,new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,0)).getUTCDate()))
  return +d
 }
-let cachedPeriod,loadedAt=0
+let cachedPeriod,loadedAt=0,readingState=false,historyDirty=false
+// A slow or failed chart request must never hold back device status.
 async function refresh(){
- if(loading){dirty=true;return}
- loading=true
- const key=version
+ if(readingState){dirty=true;return}
+ readingState=true
  try{
-  const next=await request('/api/state')
+  state=await request('/api/state')
+  for(const c of state.Cards){if(!historyData[c.ID]){historyData[c.ID]={Points:[],Events:[]};loadedAt=0}}
+  if(!to){to=Date.now();from=startOfPeriod(to)}
+  if(!selected.size){
+   try{selected=new Set(JSON.parse(localStorage.getItem('chart')||'[]').filter(id=>card(id)))}catch{}
+  }
+  selected=new Set([...selected].filter(id=>card(id)))
+  if(!selected.size)selected.add(state.Cards[0].ID)
+  render()
+  refreshHistory()
+ }catch(err){
+  if(state){state.Writable=false;state.Online=false;render()}
+  $('.stamp').textContent='Нет связи с сервером'
+  console.error(err)
+ }finally{
+  readingState=false
+  if(dirty){dirty=false;refresh()}
+ }
+}
+async function refreshHistory(){
+ if(loading){historyDirty=true;return}
+ loading=true
+ const key=version,next=state
+ try{
   const frozen=custom || (zoom && cachedPeriod===key ? [from,to] : null)
   const end=frozen?.[1]??Date.now(),start=frozen?.[0]??startOfPeriod(end)
   const reload=cachedPeriod!==key||Date.now()-loadedAt>300000
@@ -233,23 +270,17 @@ async function refresh(){
    }
    data[c.ID]=result
   }))
-  if(key!==version)return
+  if(key!==version||state.Cards.some(c=>!data[c.ID]))return
   if(cachedPeriod!==key)zoom=null
-  state=next;from=start;to=end;historyData=data;loadDay()
+  from=start;to=end;historyData=data;loadDay()
   cachedPeriod=key;if(reload)loadedAt=Date.now()
-  if(!selected.size){
-   try{selected=new Set(JSON.parse(localStorage.getItem('chart')||'[]').filter(id=>card(id)))}catch{}
-  }
-  selected=new Set([...selected].filter(id=>card(id)))
-  if(!selected.size)selected.add(state.Cards[0].ID)
   render()
  }catch(err){
-  if(state){state.Writable=false;state.Online=false;render()}
-  $('.stamp').textContent='Нет связи с сервером'
+  notice('Не удалось обновить историю')
   console.error(err)
  }finally{
   loading=false
-  if(dirty){dirty=false;refresh()}
+  if(historyDirty){historyDirty=false;refreshHistory()}
  }
 }
 async function control(c,step){
@@ -385,3 +416,6 @@ stream.onmessage=()=>{if(document.readyState!=='loading')refresh()}
 stream.onerror=()=>{if(state){state.Writable=false;state.Online=false;render()}}
 setInterval(refresh,30000)
 window.addEventListener('DOMContentLoaded',refresh)
+window.addEventListener('online',refresh)
+window.addEventListener('pageshow',e=>{if(e.persisted)refresh()})
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()})

@@ -88,7 +88,8 @@ func scheduledCard(t *testing.T, now time.Time) Card {
 	on, target := true, 22.
 	at := now.UnixMilli()
 	program := bedroomSchedule(t).Weekly.encode()
-	return Card{Config: Config{ID: "bedroom", Name: "Спальня", Min: 5, Max: 35, Step: 1}, Enabled: &on, powerTime: at, control: "bedroom", Target: &target, targetAt: at, thermo: thermostatState{compatible: true, writable: true, mode: "auto", modeAt: at, program: &program, programAt: at}}
+	offset := -4.0
+	return Card{Config: Config{ID: "bedroom", Name: "Спальня", Min: 5, Max: 35, Step: 1}, calibrationFeature: feature{Access: 7, Min: -10, Max: 10, Step: 0.5}, calibrationAt: at, calibration: &offset, Enabled: &on, powerTime: at, control: "bedroom", Target: &target, targetAt: at, thermo: thermostatState{compatible: true, writable: true, mode: "auto", modeAt: at, program: &program, programAt: at}}
 }
 
 func TestScheduleRepair(t *testing.T) {
@@ -193,4 +194,64 @@ func (c *clockClient) Publish(topic string, qos byte, retain bool, payload any) 
 		panic(err)
 	}
 	return confirmToken{}
+}
+
+func TestScheduledOffset(t *testing.T) {
+	cfg := bedroomSchedule(t)
+	now := time.Date(2026, 1, 5, 7, 0, 0, 0, time.UTC)
+	c := scheduledCard(t, now)
+	r := rule{cfg: cfg, savedRule: savedRule{ClockDay: now.Format(time.DateOnly)}}
+	decide := func() bool { fire, _ := r.decide(now, map[string]Card{"bedroom": c}); return fire }
+	if cfg.Offset == nil || *cfg.Offset != -4 || decide() {
+		t.Fatal("unchanged calibration", r.LastResult)
+	}
+	*c.calibration = 1.5
+	if !decide() || r.request.maintenance.program == nil || *r.request.maintenance.offset != -4 {
+		t.Fatal("offset not applied", r.LastResult)
+	}
+	c.thermo.mode = "manual"
+	if decide() {
+		t.Fatal("manual mode overwritten")
+	}
+	c.thermo.mode = "auto"
+	c.calibrationFeature.Access = 1
+	if decide() {
+		t.Fatal("read-only calibration")
+	}
+	c.calibrationFeature.Access = 7
+	*cfg.Offset = -4.25
+	if decide() {
+		t.Fatal("invalid calibration step")
+	}
+	*cfg.Offset = -12
+	if decide() {
+		t.Fatal("out of range")
+	}
+	*cfg.Offset = 0
+	if !decide() || *r.request.maintenance.offset != 0 {
+		t.Fatal("explicit zero lost")
+	}
+	r.cfg.Offset = nil
+	if decide() {
+		t.Fatal("absent calibration changed")
+	}
+}
+func TestMirrorOffsetPriority(t *testing.T) {
+	names := map[string]string{"living2": "Master", "living3": "Follower"}
+	cfg, err := decodeConfig(automationExample(t, "t3-mirror"), names)
+	check(t, err)
+	schedule, err := decodeConfig(automationExample(t, "thermostat-living3"), names)
+	check(t, err)
+	e := engine{rules: map[string]*rule{"thermostat": {cfg: schedule, savedRule: savedRule{Enabled: true}}}}
+	if adjusted := e.effectiveConfig(cfg); adjusted.Action.Calibration != nil || !adjusted.Action.CopyPower || adjusted.Action.Setpoint == nil {
+		t.Fatal("mirror overrides scheduled offset")
+	}
+	cfg.DryRun = false
+	if e.effectiveConfig(cfg).Action.Calibration == nil {
+		t.Fatal("dry run changed live mirror")
+	}
+	e.rules["thermostat"].cfg.DryRun = false
+	if e.effectiveConfig(cfg).Action.Calibration != nil {
+		t.Fatal("live schedule ignored")
+	}
 }

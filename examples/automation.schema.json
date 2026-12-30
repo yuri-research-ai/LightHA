@@ -159,6 +159,7 @@
     },
     "master": {"type":"string","minLength":1},
     "mode": {"const":"queued"},
+    "local_temperature_calibration": {"type":"number"},
     "time_start": {"enum":["1970","2000"]},
     "weekly": {
       "type": "object",
@@ -212,6 +213,7 @@
     }
   ],
   "allOf": [
+    {"if":{"required":["local_temperature_calibration"]},"then":{"required":["weekly"],"properties":{"type":{"const":"thermostat"}}}},
     {"if":{"required":["mode"]},"then":{"properties":{"type":{"const":"reassert"}}}},
     {
       "if": {"required":["check_interval"]},
