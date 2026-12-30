@@ -1,32 +1,41 @@
 # LightHA
 
-[Управление, аналитика, оповещения и новые настройки](FEATURES.md) · [Объём работ](ROADMAP.md)
+LightHA is a local dashboard for Zigbee2MQTT. It can share a broker with Home Assistant. The Go service stores readings in SQLite and embeds the responsive web UI with `go:embed`. The browser uses plain JavaScript, CSS, SVG and Server-Sent Events. Docker with Compose is enough to build the app. The final image uses `FROM scratch` and runs a static binary as UID 10001.
 
-Локальный дашборд для Zigbee2MQTT на Go и SQLite. Веб-интерфейс из варианта A встроен через `go:embed`. В браузере работают обычный JavaScript, CSS, SVG и Server-Sent Events. Для сборки достаточно Docker с Compose. Финальный образ использует `FROM scratch`, статический бинарник и UID 10001.
+[Controls, analytics, alerts and settings](FEATURES.md) · [Roadmap](ROADMAP.md) · [Heating and thermostat setup](CLIMATE.md) (in Russian)
 
-## Демостенд
+## Try the demo
 
 ```sh
 docker compose -f compose.demo.yaml up -d --build --wait
 docker compose -f compose.demo.yaml ps
 ```
 
-Открыть [LightHA](http://127.0.0.1:18080). Внутри отдельной сети работают Mosquitto и симулятор 10 устройств. У брокера нет опубликованных портов. Веб-приложение доступно на loopback. Уставки и питание меняются через MQTT и подтверждаются симулятором. После перезапуска симулятора они возвращаются к исходным.
+Open [LightHA](http://127.0.0.1:18080). The web port binds to loopback. Mosquitto and a simulator for ten devices run on an isolated network with no exposed broker ports. The simulator confirms power and setpoint changes over MQTT. Restarting it restores the initial device settings.
 
-При первом старте приложение заполняет отдельную демобазу четырьмя месяцами синтетической истории с шагом 10 минут. Далее симулятор публикует показания каждые 15 секунд и отвечает на команды. Для остановки с сохранением тома выполнить `docker compose -f compose.demo.yaml down`. Для долгой работы использовать домашний профиль. Объём демобазы будет расти с частотой симулятора.
+The first run seeds a separate database with four months of synthetic history at ten-minute intervals. The simulator then publishes readings every 15 seconds. The demo database grows at that rate. Use the home profile for long-term operation. Run `docker compose -f compose.demo.yaml down` to stop the demo and keep its volume.
 
-## Подключение дома
+## Dashboard
 
-1. Скопировать образец командой `cp -n config/demo.json config/home.json`. Убедиться, что это обычный файл. Локальная конфигурация исключена из Git и контекста сборки.
-2. Передать Compose переменные подключения через локальное окружение или менеджер секретов. Обязателен `MQTT_URL` вида `tcp://broker.lan:1883` либо `ssl://broker.lan:8883` с доверенной цепочкой сертификатов. Дополнительно поддерживаются `MQTT_USER`, `MQTT_PASSWORD`, `MQTT_BASE` (обычно `zigbee2mqtt`), `MQTT_CLIENT_ID` (по умолчанию `lightha`). У Home Assistant и LightHA должны быть разные идентификаторы. Внутри контейнера localhost указывает на сам контейнер.
-3. Сначала использовать учётную запись с чтением `zigbee2mqtt/#`. Команда ниже читает только справочник устройств из `bridge/devices`, завершается без публикации и не открывает БД.
+English is the default. A Russian primary browser locale selects Russian on first use. Choose **EN** or **RU** in the header to override the browser locale. The page reloads and remembers your choice in local storage. Language changes leave your MQTT topics, configuration files and stored data intact.
+
+- Orange highlights active heating. Green indicates power and grey indicates an offline device. Stripes on the timeline mark gaps in observations.
+- Select a card to chart one sensor. Toggle individual series in the legend. **All** shows nine temperatures and seven heating tracks with the sample configuration. Select it again to keep just the first series. At least one series stays visible. The browser remembers the selection. Hiding the boiler and outdoor sensor can make small room temperature changes easier to see.
+- **Last 24h**, **Last 48h** and **Last week** follow the current time over 24, 48 and 168 hours. **Custom range** and the date button open a local time picker with minute precision. A request can cover up to 3,660 days.
+- Hover or tap to compare nearby readings. Zoom around the pointer with the wheel or pinch with two fingers. Drag with the mouse or two fingers to pan while zoomed. **Reset** restores the selected range. Heating durations and log entries reflect the visible interval.
+
+## Connect your home
+
+1. Run `cp -n config/demo.json config/home.json`. Check that the destination is a regular file. Git and the Docker build context exclude the local configuration.
+2. Pass `MQTT_URL` to Compose through the local environment or a secret manager. Use `tcp://broker.lan:1883` or `ssl://broker.lan:8883` with a trusted certificate chain. Optional variables include `MQTT_USER`, `MQTT_PASSWORD`, `MQTT_BASE` (usually `zigbee2mqtt`) and `MQTT_CLIENT_ID` (default `lightha`). Give LightHA and Home Assistant distinct client IDs. Inside a container, localhost refers to that container.
+3. Start with read access to `zigbee2mqtt/#`. The discovery command reads only `bridge/devices` and exits without publishing or opening the database.
 
 ```sh
 docker compose build app
 docker compose run --rm --no-deps app devices
 ```
 
-4. Заполнить `config/home.json` по реальным свойствам. Не менять ID сохранённых рядов при переименовании устройств. Запустить приложение с управлением по умолчанию выключенным.
+4. Map the real device properties in `config/home.json`. Keep existing series IDs stable when renaming devices. Start in the default read-only mode.
 
 ```sh
 docker compose up -d --wait
@@ -34,39 +43,33 @@ docker compose logs --tail 50 app
 curl -fsS http://127.0.0.1:8080/api/state
 ```
 
-5. Сверить девять карточек, температуру воздуха и пола спальни, показания обеих влажностей, текущие и заданные температуры шести термостатов. Проверить реле бойлера отдельно от датчика. Сравнить смену состояния с Home Assistant. Обновление конфигурации требует перезапуска приложения.
-6. Для телефона установить `BIND_ADDRESS` равным адресу сервера в доверенной LAN. По умолчанию используется `127.0.0.1`, порт задаёт `PORT` (8080). У интерфейса нет авторизации. Любой клиент с сетевым доступом может читать данные и при разрешённом управлении отправлять команды. Не публиковать порт в интернете.
-7. Только после проверки привязок и согласования с владельцем разрешить публикацию брокеру на конкретные `<base>/<friendly_name>/set`, задать `ALLOW_CONTROL=1` и пересоздать контейнер через `docker compose up -d --wait`. Учесть действующие автоматизации Home Assistant. Проверить по одному устройству и возвратить исходную уставку. Для возврата к чтению установить `ALLOW_CONTROL=0` и повторить запуск. По умолчанию подсистема автоматизаций выключена.
+5. Check the nine cards, separate bedroom air and floor readings, both humidity readings and the current and target temperatures of all six thermostats. Check the boiler relay separately from the tank sensor. Compare state transitions with Home Assistant. Restart the app after editing `home.json`.
+6. For phone access, set `BIND_ADDRESS` to the server address on a trusted LAN. Defaults are `127.0.0.1` and `PORT=8080`. **There is no authentication.** Anyone with network access can read data and issue commands when controls are enabled. Keep the port off the public internet.
+7. Once the owner has approved the mappings and reviewed existing Home Assistant automations, grant publish access to the specific `<base>/<friendly_name>/set` topics. Set `ALLOW_CONTROL=1` and run `docker compose up -d --wait`. Test one device at a time and restore the original setpoint. To return to read-only mode, set `ALLOW_CONTROL=0` and run the same command. Automations are disabled by default.
 
-### Карточки
+### Cards
 
-В JSON один объект на карточку. Пример с условными IEEE-адресами приведён ниже.
+Each JSON object defines one card. These IEEE addresses are examples.
 
 ```json
 [
-  {"ID":"boiler","Name":"Бойлер","Sensor":"0x0011223344556601","Control":"0x0011223344556602","Icon":"boiler","Power":"state","On":"ON","Off":"OFF"},
-  {"ID":"living1","Name":"Гостиная 1","Sensor":"0x0011223344556603","Icon":"sofa"},
-  {"ID":"air","Name":"Спальня","Sensor":"0x0011223344556604","Icon":"bed"}
+  {"ID":"boiler","Name":"Boiler","Sensor":"0x0011223344556601","Control":"0x0011223344556602","Icon":"boiler","Power":"state","On":"ON","Off":"OFF"},
+  {"ID":"living1","Name":"Living room 1","Sensor":"0x0011223344556603","Control":"0x0011223344556603","Icon":"sofa"},
+  {"ID":"air","Name":"Bedroom","Sensor":"0x0011223344556604","Icon":"bed"}
 ]
 ```
 
-- `ID` — уникальный стабильный ключ из латинских букв, цифр, дефиса или подчёркивания. Порядок карточек соответствует файлу. Доступны иконки boiler, snow, bed, sofa, cup, bath.
-- `Sensor` и опциональный `Control` принимают IEEE-адрес либо friendly_name из Zigbee2MQTT. Предпочтителен IEEE. Control по умолчанию совпадает с Sensor. Список карточек задан явно, имена MQTT-топиков и свойства определяются через [bridge/devices](https://www.zigbee2mqtt.io/guide/usage/mqtt_topics_and_messages.html).
-- Читаются скалярные свойства верхнего уровня JSON. Для температуры используется `temperature` или `local_temperature`, для влажности `humidity`. Имя поля температуры можно изменить через `Temperature`.
-- Уставка определяется по `current_heating_setpoint` или `occupied_heating_setpoint`. Для иных моделей задать `Setpoint`. Проверяются [exposes](https://www.zigbee2mqtt.io/guide/usage/exposes.html), доступ на запись, пределы и шаг. Если метаданных нет, кнопки недоступны. После сверки с паспортом модели можно заполнить отсутствующие `Min`, `Max`, `Step`.
-- Для термостата по умолчанию `Power=system_mode`, `On=heat`, `Off=off`. При отсутствии подходящего режима проверяется `state` с ON/OFF. Перед включением управления проверить, что режим heat допустим и не заменяет нужное расписание auto. Поддерживаются строковые состояния. Для отдельного реле указать соответствующие ключи, как в примере.
-- Сигнал работы пола задают `Running=running_state`, `Heating=heat`, `Idle=idle`. Если модель сообщает только режим, шкала остаётся неизвестной. Для бойлера отмечается включение реле, которое само по себе не доказывает потребление энергии.
-- При изменении уставки отправляется одно свойство. Устройства получают команды без retain. Сервер ждёт до 7 секунд совпадающего сообщения о состоянии. Это подтверждение отчёта Zigbee2MQTT, а не физического нагрева. При таймауте проверить текущее состояние до повтора.
+- Use a unique, stable `ID` containing ASCII letters, digits, hyphens or underscores. File order sets card order. Icons include boiler, snow, bed, sofa, cup and bath.
+- Set `Sensor` and optional `Control` to an IEEE address (preferred) or Zigbee2MQTT friendly name. Control defaults to Sensor. LightHA discovers topics and properties through [bridge/devices](https://www.zigbee2mqtt.io/guide/usage/mqtt_topics_and_messages.html).
+- Readings come from top-level scalar JSON properties. Temperature uses `temperature` or `local_temperature` unless overridden with `Temperature`. Humidity uses `humidity`.
+- Setpoints use `current_heating_setpoint` or `occupied_heating_setpoint`. Use `Setpoint` for other models. LightHA checks [exposes](https://www.zigbee2mqtt.io/guide/usage/exposes.html), write access, limits and step. Missing metadata disables controls. Fill missing `Min`, `Max` and `Step` only after checking the model specifications.
+- Thermostat defaults are `Power=system_mode`, `On=heat` and `Off=off`. The fallback is `state` with ON/OFF. Verify that heat is supported and preserves any required auto schedule. Power states are strings. Map separate relays explicitly as above.
+- Floor heating uses `Running=running_state`, `Heating=heat` and `Idle=idle`. A mode-only device leaves the heating track unknown. The boiler track records relay state. Actual consumption requires power telemetry.
+- A setpoint change sends one property. Commands are non-retained. The server waits up to seven seconds for a matching Zigbee2MQTT report. Physical heating can start later. Check current state before retrying a timed-out command.
 
-## История и эксплуатация
+## Storage and operations
 
-«Свой период» и кнопка с датами над графиком открывают выбор начала и конца по местному времени с точностью до минуты. Максимальный интервал запроса составляет 3660 суток. Колесо мыши меняет масштаб вокруг курсора, на сенсорном экране сведите или разведите два пальца. При увеличении можно сдвигать окно мышью или двумя пальцами. Кнопка «Сбросить» возвращает весь выбранный период. Быстрые периоды снова следуют за текущим временем.
-
-Под графиком отображаются полосы выбранных термостатов и реле бойлера. «Все» включает девять температур и семь полос для стандартной конфигурации. Длительности и журнал учитывают только видимую часть периода. Штриховка обозначает отсутствие данных.
-
-Нажмите на карточку, чтобы открыть график одного датчика. Кнопки с названиями над графиком добавляют и убирают линии. «Все» показывает все датчики на общей шкале, повторное нажатие оставляет первый. Последнюю линию убрать нельзя. Выбор сохраняется в этом браузере. Наведите указатель или коснитесь графика, чтобы сравнить ближайшие измерения. Для детального сравнения комнат можно скрыть бойлер и улицу, тогда шкала перестроится под оставшиеся температуры.
-
-Основная база SQLite находится в `/data/lightha.db`. При включённых автоматизациях приложение создаёт рядом отдельную базу `automation-journal.db`. Обе базы работают в режиме WAL. Домашний и демонстрационный тома разные. Не удалять том с рабочей историей. Для резервного копирования остановить приложение, скопировать всё содержимое /data вместе с возможными WAL-файлами, затем запустить приложение.
+LightHA stores history in `/data/lightha.db` and, when automations are enabled, logs in `/data/automation-journal.db`. Both use SQLite WAL. The home and demo profiles have separate volumes. Keep the home volume. For a consistent backup, stop the app and copy all of /data, including any WAL files.
 
 ```sh
 docker compose stop app
@@ -74,66 +77,75 @@ docker compose cp app:/data ./backup-lightha
 docker compose start app
 ```
 
-Время наблюдения — время приёма в миллисекундах Unix. Повторные значения сохраняются. Retained-снимки не добавляют точек истории. В пределах последних трёх календарных месяцев UTC хранятся исходные точки. Каждый час одна транзакция сворачивает полные более старые интервалы в 15-минутные сводки, после трёх лет — в часовые. Взвешенное среднее вычисляется по сумме и числу измерений. На границе может оставаться немного больше детальных данных. События переключений и часовые сводки хранятся бессрочно.
+Readings use Unix milliseconds at receipt. Repeated values are preserved. Retained snapshots add no history points. Raw samples cover the latest three calendar months in UTC. An hourly transaction rolls complete older intervals into 15-minute summaries and intervals older than three years into hourly summaries. Averages use sample sums and counts. Partial boundary intervals may retain extra detail. Switching events and hourly summaries are kept indefinitely.
 
-- `GET /health` проверяет процесс и доступность SQLite. Отдельно проверять `Online` в `GET /api/state` и время обновления каждого датчика.
-- `GET /api/history?id=living1&from=...&to=...` принимает миллисекунды UTC. Для влажности и уставки добавляются суффиксы `:humidity` и `:target`. Точка содержит [время, значение], для сводки добавлены [ширина в мс, минимум, максимум, количество]. Время сводки указывает на начало полного интервала. События включают предшествующее состояние. 1 означает включение, 0 выключение, −1 потерю наблюдения.
-- `GET /api/events` передаёт по SSE сигнал об изменениях. При использовании прокси отключить буферизацию SSE.
-- При отсутствии отчётов availability приложение может знать только последнее полученное состояние. Разрывы MQTT отмечаются на шкале. При восстановлении после аварии неизвестный период начинается с последнего наблюдения. Моменты событий внутри разрыва восстановить нельзя.
+- `GET /health` checks the process and SQLite. Check `Online` in `GET /api/state` and the age of each reading separately.
+- `GET /api/history?id=living1&from=...&to=...` accepts UTC milliseconds. Append `:humidity` or `:target` to the ID for other metrics. Raw points contain `[time, value]`. Summaries append `[width_ms, min, max, count]` and use the start of the full interval. Events include the preceding state. Values 1, 0 and −1 mean on, off and observation lost.
+- `GET /api/events` streams change notifications over SSE. Disable proxy buffering for this endpoint.
+- Without availability reports the last state may be all that is known. The chart marks MQTT gaps. After a crash the unknown interval starts at the last observation. Event times inside gaps cannot be recovered.
 
-## Проверки
+## Availability and refresh
+
+An `offline` report on `<base>/<friendly_name>/availability` turns the card grey until an `online` report arrives. The boiler distinguishes sensor and relay outages. All cards turn grey if MQTT or Zigbee2MQTT disconnects. A stable temperature alone does not imply an outage. SQLite and retained MQTT values appear as cached. The state API exposes `SensorOffline`, `ControlOffline` and `Cached` (temperature).
+
+With `ALLOW_CONTROL=1`, LightHA requests fresh state on startup, after MQTT or Zigbee2MQTT reconnects and when a device comes back online. Requests are spaced one second apart. They read state independently of automation dry runs and leave settings unchanged. Grant publish access to `<base>/<friendly_name>/get` for [readable properties](https://www.zigbee2mqtt.io/guide/usage/exposes.html#access). Supported MOES models use [Tuya dataQuery](https://github.com/Koenkk/zigbee-herdsman-converters/blob/master/src/lib/tuya.ts) via `/set`. Firmware determines the response. For sleeping devices without read support or with `ALLOW_CONTROL=0`, LightHA waits for reports. Returning to the browser refreshes cards independently of history loading.
+
+## Automations
+
+The demo includes an **Automations** tab. New rules start disabled. Turning off a rule cancels its pending start and leaves device power unchanged. Enabling a rule inside its execution window can send a command immediately. Multiple independent rules can target one device.
+
+See [boiler protection, outdoor gates and the T3 follower](CLIMATE.md) for dry-run installation and [MOES clocks and weekly schedules](CLIMATE.md#часы-и-недельная-программа-moes-zht-nv) for schedule uploads, manual mode and recovery. Both guides are in Russian.
+
+### Enable at home
+
+1. Create `config/automations` and copy selected files from [examples/automations](examples/automations). Git ignores the home directory for rules. The demo reads the examples directly.
+2. Set `AUTOMATIONS=1`, an IANA time zone in `HOME_TZ` and `AUTOMATION_DRY_RUN=1`. Home defaults are a hidden tab, UTC and dry run. The demo uses Europe/Moscow. Apply container settings with `docker compose up -d --wait`. YAML edits load automatically within a minute.
+3. Map the boiler card’s `Sensor` to the tank sensor and `Control` to the switch. The switch topic should report numeric watts in `power`. Override the property with `WattProperty` in home.json. Verify units, reporting frequency and actual zero readings after heating stops. Check the card and the `boiler:power_w` history series.
+4. Enable one rule at a time and inspect the log. Dry runs leave device state unchanged and suppress automation commands. SQLite preserves enabled flags across mode changes. Events simulated for the current minute or day are not repeated when switching to live operation. Live automation requires `ALLOW_CONTROL=1`, `AUTOMATION_DRY_RUN=0` and no `dry_run: true` in the rule. Manual controls depend separately on `ALLOW_CONTROL`. Anyone with access to the service can toggle rules.
+5. Coordinate disabling conflicting Home Assistant rules and check the boiler’s built-in limits. A zero-power rule cannot limit temperature or runtime. Loss of power, MQTT or telemetry can prevent shutoff. The evening rule uses 50 °C to calculate a start time and leaves the hardware setpoint unchanged.
+
+### Rule files
+
+Use one `*.yaml` file per rule, with one document up to 64 KiB. Common fields are `name`, `type` and optional `dry_run: true`. Reference card IDs from home.json. See the [schema](examples/automation.schema.json). Save to a temporary file and rename it into place for atomic edits.
+
+The filename is the persistent ID. Renaming creates a new disabled rule. Deleting the file stops that rule and removes its state and journal. If the directory becomes unavailable, loaded versions keep running. An invalid file appears in red with an error. The last valid version stays active and can be toggled, even after a restart. A new invalid rule cannot run.
+
+| Example | Behaviour |
+| --- | --- |
+| [boiler-evening.yaml](examples/automations/boiler-evening.yaml) | From 19:00, subtract six minutes from 22:00 for each degree below 50 °C. At 22 °C the start is 19:12. A late start runs at the first opportunity before 22:00. Reaching the target or finding the relay on completes the plan for the day. |
+| [boiler-check.yaml](examples/automations/boiler-check.yaml) | Independently switch on at 21:45 if the temperature is strictly below 45 °C. Missed events expire at the end of the minute. |
+| [boiler-off.yaml](examples/automations/boiler-off.yaml) | Every five minutes, switch off if the relay has been on for at least five minutes and power has stayed at 0 W for at least three minutes. Both durations are configurable. Unknown or missing power never counts as zero. |
+
+- For `state`, set `check_interval: 5m` alongside `type`. Any whole number of seconds from 1s works, including `10m`. The default is one second. The first check runs on the next tick after enabling, editing or starting the app. MQTT observations continue between checks. A command becomes eligible on the first check after all required durations elapse.
+- `schedule` accepts ascending HH:MM times. A `state` rule fires once until its conditions reset. Both support power and thermostat actions. By default all conditions must match. Compare temperature against a fixed lower or upper threshold or another sensor. `above` includes equality and `below` is strict. Power supports exact equality. Power and relay conditions accept Go durations such as `for: 3m`. Timing begins at observation and requires a new observation after a restart or disconnection.
+- `heat_by_time` plans once per day. Plans survive restarts and temperature is checked again before starting. A confirmed manual power change through LightHA cancels an existing plan for today. The independent 21:45 check remains active. Correcting YAML recalculates pending plans and preserves completed events.
+- By default live readings must be at most 30 minutes old. Retained snapshots after reconnect cannot authorize a start. Devices that report only changes may leave rules waiting. A confirmation timeout records an error without automatic retry. Crash recovery prioritizes avoiding duplicate commands.
+
+### Journal and API
+
+The journal covers 168 hours in the home time zone. Upgrades migrate existing entries. Cleanup runs at startup and every minute. **Load more** adds up to 30 older entries to the initial 30 and pins the list. **Latest entries** resumes live updates.
+
+Each check records its decision, reason, readings before any command and elapsed time for duration conditions. The card keeps the snapshot until the next check. Logs include unmet conditions, missing data, unnecessary commands, simulations, failures, cancellations and expired plans. Older entries without snapshots retain their original text. Command decisions are written immediately. Frequent unchanged checks flush every minute and on clean shutdown. A crash may lose up to a minute of those checks.
+
+The following routes require `AUTOMATIONS=1`.
+
+- `GET /api/automations` returns rules, journal and `LastResult` with `Outcome`, `Reason`, `Readings` and `Failed`. A result may be null before the first check. Journal snapshots are in `Runs[].Result`.
+- When `HasMore` is true, use `GET /api/automations/journal?id=boiler-off.yaml&before=123` with the last entry’s `Seq` as `before`. The response contains `Runs` and `HasMore`.
+- `POST /api/automations` accepts `{"ID":"boiler-off.yaml","Enabled":true}` with headers `Content-Type: application/json` and `X-LightHA: 1`.
+
+## Tests
 
 ```sh
 go test -race ./...
 go vet ./...
+node tests/status.mjs
 node tests/demo.mjs
 node tests/ui.mjs
+node tests/automation.mjs
 ```
 
-Два последних теста используют запущенный демостенд, Node 22+ и для UI установленный Chrome или Chromium (путь задаётся через `CHROME`). Проверяются флаг Demo, все семь переключателей, шесть уставок, отбрасывание неверных значений, история, пять ширин экрана и изменение температуры в браузере. Скриншоты пишутся в .tmp. Сборка Docker также запускает Go-тесты. Снимки в mockups относятся к этапу дизайна.
+Docker builds run the Go tests, including fixed-time automation tests. Run the Node checks with Node 22+ after starting the demo. The UI suite needs Chrome or Chromium. Set `CHROME` to override its path. Tests cover availability, all seven switches, six setpoints, invalid values, history, language selection, five screen widths and browser controls. Screenshots go to `.tmp`. The images in `mockups` are design references.
 
-Для диагностики после внедрения передать версию коммита, модель проблемного устройства, обезличенный фрагмент exposes, его сообщение состояния до и после действия, ожидаемый результат и время. Не передавать пароли, адреса брокера, полный каталог дома, IEEE и секреты.
+The automation suite requires Compose with `!override`. It creates an isolated project with its own broker, simulator, rule directory and volume. It uses test thresholds and times to check MQTT commands and confirmations, invalid YAML and recovery, restarts, file removal and two minute-long reload cycles. It removes the temporary project and volume afterwards.
 
-## Доступность и обновление показаний
-
-Серый фон и «Нет связи» появляются по сообщению `offline` в `<base>/<friendly_name>/availability`. Для бойлера отдельно отображается потеря датчика или реле. Статус снимается по `online`. При потере связи с MQTT или Z2M серыми становятся все карточки. Давно не менявшаяся температура сама по себе не означает недоступность. Последние значения из SQLite и сохранённых MQTT-сообщений помечаются как кэш. В `/api/state` для карточек доступны `SensorOffline`, `ControlOffline` и `Cached` (для температуры).
-
-После запуска, восстановления MQTT или Z2M и возвращения устройства в сеть при `ALLOW_CONTROL=1` LHA запрашивает состояние с интервалом в секунду между устройствами. Это запросы показаний, они не меняют настройки и независимы от симуляции автоматизаций. Для обычных устройств разрешите публикацию в `<base>/<friendly_name>/get` для [читаемых свойств](https://www.zigbee2mqtt.io/guide/usage/exposes.html#access). Для поддерживаемых MOES используется команда [Tuya dataQuery](https://github.com/Koenkk/zigbee-herdsman-converters/blob/master/src/lib/tuya.ts) через `/set`. Реакция зависит от прошивки. Для спящих датчиков без чтения и при `ALLOW_CONTROL=0` LHA ждёт отчёта. При возврате в браузер данные карточек запрашиваются повторно, независимо от загрузки истории.
-
-## Автоматизации
-
-Демостенд показывает отдельную вкладку **Автоматизации**. Все правила при первом появлении выключены. Нажатие на переключатель разрешает или останавливает выполнение правила. При выключении отменяется его отложенный запуск, питание самого устройства сохраняется. Включение внутри окна выполнения может привести к немедленной команде. Одновременно могут действовать несколько независимых правил для одного устройства.
-
-[Защита бойлера, уличные датчики и ведомый термостат T3](CLIMATE.md) — описание шести новых правил и установка в режиме симуляции.
-
-[Часы и недельная программа шести термостатов MOES](CLIMATE.md#часы-и-недельная-программа-moes-zht-nv) — установка расписания, защита ручного режима и автоматическое восстановление.
-
-### Подключение дома
-
-1. Создать каталог `config/automations`. Скопировать в него нужные файлы из [examples/automations](examples/automations). Рабочий каталог исключён из Git. В демостенде напрямую читаются примеры. Менять их для домашнего запуска не требуется.
-2. Установить `AUTOMATIONS=1`, `HOME_TZ` с именем часового пояса дома из базы IANA и `AUTOMATION_DRY_RUN=1`. По умолчанию для домашнего профиля используются выключенная вкладка, UTC и симуляция. В демо выбран Europe/Moscow. Применить настройки контейнера через `docker compose up -d --wait`. Изменения самих YAML применяются автоматически в течение минуты.
-3. Проверить, что `Sensor` карточки boiler указывает на датчик в баке, а `Control` — на выключатель. Приём мощности ожидается в числовом поле `power` в ваттах на топике выключателя. Для другого имени задать `WattProperty` в home.json. Убедиться в правильных единицах, реальном нулевом значении после завершения нагрева и периодичности сообщений. Мощность видна в карточке и доступна в истории по ID `boiler:power_w`.
-4. Включить правила по одному и проверить решения в журнале. В симуляции команды MQTT не отправляются, состояние устройств не подменяется. Включённость правил хранится в SQLite и сохраняется при переходе из симуляции. Выполненные в симуляции события не повторяются в ту же минуту или день. Для управления через автоматизации одновременно требуются `ALLOW_CONTROL=1`, `AUTOMATION_DRY_RUN=0` и отсутствие `dry_run: true` в конкретном файле. Переменная ALLOW_CONTROL отдельно разрешает ручные команды. Интерфейс без авторизации позволяет менять состояние правил любому клиенту с доступом к сервису.
-5. Перед переходом к управлению согласовать отключение конфликтующих сценариев Home Assistant и проверить штатное ограничение нагрева. Выключение по нулевой мощности не является ограничителем температуры или длительности работы. При потере питания, MQTT или телеметрии LightHA не гарантирует отключения реле. Настройка 50 °C служит для расчёта времени старта, аппаратная уставка бойлера не изменяется.
-
-### Правила и журнал
-
-Один файл `*.yaml` на автоматизацию. Имя файла — постоянный идентификатор. В одном файле допускается один документ до 64 КиБ. Общие поля — `name`, `type` и необязательное `dry_run: true`. В правилах указывать ID карточек из home.json. Для редактирования удобно сохранять изменения во временный файл, затем переименовывать его в целевой. При смене имени появляется новое выключенное правило. Удаление файла прекращает выполнение и удаляет сохранённое состояние и журнал именно этого правила. При недоступности каталога во время работы остаются загруженные версии.
-
-| Пример | Логика |
-| --- | --- |
-| [boiler-evening.yaml](examples/automations/boiler-evening.yaml) | С 19:00 рассчитывает старт как 22:00 минус 6 минут на каждый недостающий градус до 50 °C. При 22 °C старт в 19:12. Если старт уже прошёл, включает при первой возможности до 22:00. При достигнутой цели или включённом реле завершает задачу на сегодня. |
-| [boiler-check.yaml](examples/automations/boiler-check.yaml) | Каждый день в 21:45 отдельная проверка. Включает при температуре строго ниже 45 °C. После окончания минуты пропущенное событие не воспроизводится. |
-| [boiler-off.yaml](examples/automations/boiler-off.yaml) | Проверяет каждые 5 минут. Выключает, если реле включено минимум 5 минут и показание мощности остаётся равным 0 Вт минимум 3 минуты. Обе выдержки задаются в файле. Неизвестная мощность и отсутствующие данные не считаются нулём. |
-
-- Для `state` параметр `check_interval: 5m` задаёт период проверки. Можно поставить `10m` или другое целое число секунд от 1s. Без параметра проверка выполняется раз в секунду. Первая проверка проходит на ближайшем такте после включения, изменения правила или запуска приложения. Показания MQTT учитываются непрерывно. Выдержки `for` измеряются с момента наблюдения. Когда все выдержки прошли, команда отправляется на следующей проверке. Для существующего домашнего файла добавьте `check_interval` на одном уровне с `type`.
-- `schedule` принимает список времён HH:MM в возрастающем порядке, `state` срабатывает один раз до сброса условий. Для этих типов доступны питание и настройки термостата. Условия объединяются через И. Поддерживаются температура ниже порога, не ниже порога или ниже показания другого датчика, точное значение мощности и состояние реле. Для мощности и реле допускается `for` в формате Go duration, например `3m`. Отсчёт начинается с наблюдения, после потери связи и перезапуска требуется повторное наблюдение.
-- `heat_by_time` рассчитывает время единожды в пределах одних суток. Сохранённый план переживает рестарт, перед запуском температура проверяется заново. Подтверждённое ручное переключение через LightHA отменяет уже запланированный нагрев на сегодня. Правило 21:45 остаётся независимо активным. При исправлении YAML отложенное время пересчитывается, выполненные события за текущий день не дублируются.
-- Используются живые показания по умолчанию не старше 30 минут. Retained-сообщения после переподключения не разрешают запуск. Если реле или датчик сообщают состояние только при изменениях, автоматизации могут оставаться в ожидании. Таймаут подтверждения команды фиксируется как ошибка без автоматического повторения. При сбое в момент отправки приоритет имеет предотвращение дублирования команды.
-- Неверный файл выделяется красным с описанием ошибки. До исправления продолжает работать последняя успешно проверенная версия из SQLite, в том числе после перезапуска. У неё остаётся доступен переключатель. Для нового неверного файла выполнение заблокировано. Журнал хранит записи за последние 7 суток (168 часов). Время отображается в часовом поясе дома. При обновлении сохранённые записи переносятся автоматически. Старые записи удаляются при запуске и затем раз в минуту. Интерфейс показывает 30 свежих записей. Кнопка «Показать ещё» добавляет до 30 более ранних записей и закрепляет список на время чтения. Кнопка «К последним записям» возвращает к свежим проверкам. Каждая проверка попадает в журнал, даже если условия не выполнены, нет свежих данных или команда не нужна. Отмена и истечение плана сохраняются отдельными событиями.
-- В карточке видны результат последней проверки, причина решения и показания на момент проверки до отправки команды. Для условий с `for` показана длительность текущего состояния. Новые сообщения MQTT меняют эти данные только при следующей проверке. Команды, симуляция и ошибки отмечаются отдельно. В журнале у каждой проверки есть свой снимок показаний и объяснение решения. Старые события без снимков показываются исходным текстом. Решения об отправке команд сохраняются в SQLite сразу. Частые проверки без изменений записываются раз в минуту и при штатном завершении работы. При аварийной остановке возможна потеря записей за неполную минуту.
-- `GET /api/automations` возвращает правила, журнал и `LastResult` с полями `Outcome`, `Reason`, `Readings`, `Failed`. В журнале снимок находится в `Runs[].Result`. При `HasMore: true` следующий запрос — `GET /api/automations/journal?id=boiler-off.yaml&before=123`, где `before` равен `Seq` последней полученной записи. Ответ содержит `Runs` и `HasMore`. До первой проверки после обновления результат может быть `null`. `POST /api/automations` принимает `{"ID":"boiler-off.yaml","Enabled":true}` с заголовками `Content-Type: application/json` и `X-LightHA: 1`. Маршруты доступны только при AUTOMATIONS=1.
-
-### Тестирование
-
-Go-тесты во время сборки используют фиксированное время. Для дополнительной проверки после сборки демостенда выполнить `node tests/automation.mjs`. Скрипт создаёт временный Compose-проект с отдельными Mosquitto, симулятором, каталогом и томом, проверяет публикацию команд и подтверждения MQTT, порчу и восстановление YAML, перезапуск, удаление файлов и два минутных цикла. Для ускорения используются тестовые пороги и время, домашние настройки не затрагиваются. После проверки временный проект и его том удаляются. Тест использует Compose с поддержкой !override.
+For troubleshooting, include the commit, model, redacted exposes, state before and after the action, expected behaviour and timestamp. Omit credentials, broker addresses, full device inventories, IEEE addresses and secrets.

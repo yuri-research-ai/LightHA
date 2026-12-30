@@ -52,10 +52,13 @@ body.dark .legend b{color:var(--ink)}
  .tile .power span{display:none}
  .controls .more{font-size:11px}
  .tile:first-child .power span{display:inline}
- #chart-tools{gap:4px;display:grid;grid-template-columns:repeat(5,1fr)}
- #chart-tools button{padding:10px 1px;font-size:11px}
+ #chart-tools{gap:4px;display:grid;grid-template-columns:repeat(12,minmax(0,1fr))}
+ #chart-tools button{padding:10px 1px;font-size:11px;grid-column:span 2}
+ #chart-tools button:is([data-chart=last24],[data-chart=last48],[data-chart=lastWeek],[data-chart=compare]){grid-column:span 3}
+ #chart-tools button:is([data-chart=next],[data-chart=screen]){grid-column:span 1}
+ :lang(ru) #chart-tools button[data-chart=pin]:after{content:"Курсор"}
  #chart-tools button[data-chart=pin]{font-size:0}
- #chart-tools button[data-chart=pin]:after{content:"Курсор";font-size:11px}
+ #chart-tools button[data-chart=pin]:after{content:"Cursor";font-size:11px}
 }
 .tile.is-heating:has(.power){background:#ffe5c6;border-color:#efab64;--accent:#a84406;--soft:#fff6e9;--muted:#80502a}
 body.dark .tile.is-heating:has(.power){background:#49301d;border-color:#a86732;--accent:#ffb467;--soft:#5a3921;--muted:#ebc8a9}
@@ -65,3 +68,6 @@ body.dark .power.is-heating[aria-checked=true]{--accent:#ffb467}
 body.dark .tile.is-offline:has(.sensor){background:#292c30;border-color:#525860;--ink:#d1d5db;--muted:#b3bbc5;--accent:#c0c8d2;--soft:#383d44}
 .tile .offline-label{white-space:normal;font-weight:600;line-height:1.3}
 .offline-label:before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;margin-right:5px;vertical-align:1px}
+
+header .stamp{margin-left:auto}
+#language{font-size:13px;padding:8px 5px}

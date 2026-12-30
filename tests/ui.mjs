@@ -17,6 +17,11 @@ try{
 const {targetId}=await c('Target.createTarget',{url:'about:blank'})
 sessionId=(await c('Target.attachToTarget',{targetId,flatten:true})).sessionId
 await c('Runtime.enable')
+await c('Page.enable')
+await c('Page.addScriptToEvaluateOnNewDocument',{source:`
+ if(!sessionStorage.testLocale)localStorage.removeItem('language')
+ Object.defineProperty(navigator,'language',{value:sessionStorage.testLocale||'de-DE'})
+`})
 await c('Page.navigate',{url:'http://127.0.0.1:18080/'})
 async function until(expression){
  for(let attempt=0;attempt<100;attempt++){
@@ -27,6 +32,32 @@ async function until(expression){
 }
 await until('window.document.querySelectorAll(".tile").length===9 && state.Writable && card("living1").Target!=null')
 assert.ok(await run('state.Demo && state.Writable'))
+assert.equal(await run('document.documentElement.lang'),'en')
+assert.equal(await run('$("#overview-tab").textContent'),'Overview')
+assert.equal(await run('report("Нужна мощность 0 Вт")'),'Required power 0 W')
+await run("sessionStorage.testLocale='ru-RU'")
+await c('Page.reload')
+await until('document.documentElement.lang==="ru" && document.querySelectorAll(".tile").length===9')
+assert.equal(await run('$("#overview-tab").textContent'),'Обзор')
+async function switchLanguage(lang){
+ await run(`$("#language").value="${lang}";$("#language").dispatchEvent(new Event('change'))`)
+ await until(`document.documentElement.lang==="${lang}" && document.querySelectorAll(".tile").length===9 && !loading && card("living1").Target!=null`)
+ assert.equal(await run('localStorage.language'),lang)
+}
+await switchLanguage('en')
+assert.equal(await run('$("#overview-tab").textContent'),'Overview')
+assert.equal(await run('document.querySelector("[data-chart=lastWeek]").textContent'),'Last week')
+for(const width of [320,390,701,981,1280]){
+ await c('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false})
+ assert.equal(await run('document.body.scrollWidth'),width)
+ assert.equal(await run('[...document.querySelectorAll(".tile,#chart-tools button")].filter(x=>x.scrollWidth>x.clientWidth).map(x=>x.textContent).join()'),'')
+}
+await run("$('#rules-tab').click()")
+await until('document.querySelector("[data-rule]")!=null')
+assert.ok(await run('$("#rules").innerText.includes("Boiler shutoff at zero power") && $("#rules").innerText.includes("Last check")'))
+await run("sessionStorage.testLocale='en-US'")
+await switchLanguage('ru')
+await c('Emulation.clearDeviceMetricsOverride')
 assert.ok(await run(`(()=>{
  const old=Date.now()-4*3600000
  const thermostat={Enabled:true,Running:'running_state',Active:true,ActiveAt:old,FreshMinutes:1}
@@ -243,6 +274,11 @@ await until('[...document.querySelectorAll(".event")].some(row=>row.textContent.
 await click('summary')
 assert.equal(await run('document.body.scrollWidth'),390)
 await c('Emulation.setTouchEmulationEnabled',{enabled:false})
+for(const [key,duration] of Object.entries({last24:24,last48:48,lastWeek:168})){
+ await click('[data-chart="'+key+'"]')
+ await until(`hours===${duration}&&!custom&&!zoom&&!loading&&to-from===${duration*3600000}&&Date.now()-to<10000`)
+ assert.equal(await run(`document.querySelector('[data-chart="${key}"]').getAttribute('aria-pressed')`),'true')
+}
 await click('[data-period="24"]')
 await until('!custom&&!loading&&to-from===86400000')
 await click('[data-all]')

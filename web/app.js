@@ -7,21 +7,21 @@ const icons={
   "bath": "M2 12H22M4 12V15Q4 19 8 19H16Q20 19 20 15V12M5 12V6Q5 1 10 5L11 6M7 19V21M17 19V21"
 }
 const $ = s => document.querySelector(s)
-const periods = {6:'6 часов',24:'Сутки',168:'Неделя',720:'30 дней',0:'3 месяца',8760:'Год',26280:'3 года',35040:'4 года'}
-const fmt = n => n==null ? '—' : n.toLocaleString('ru',{minimumFractionDigits:1,maximumFractionDigits:4})+'°'
+const periods = {6:tr('6h','6 ч'),24:tr('24h','24 ч'),48:tr('48h','48 ч'),168:tr('7d','7 д'),720:tr('30d','30 д'),0:tr('3 mo','3 мес'),8760:tr('1y','Год'),26280:tr('3y','3 года'),35040:tr('4y','4 года')}
+const fmt = n => n==null ? '—' : n.toLocaleString(locale,{minimumFractionDigits:1,maximumFractionDigits:4})+'°'
 const escapeText = text => String(text).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
-const full = t => new Date(t).toLocaleString('ru',{dateStyle:'short',timeStyle:'medium'})
+const full = t => new Date(t).toLocaleString(locale,{dateStyle:'short',timeStyle:'medium'})
 let state,hours=24,from,to,historyData={},loading=false,dirty=false,version=0
 let selected=new Set()
 const palette=['#bd4b18','#086ea4','#764ab8','#38702d','#b23472','#027971','#946110','#494bb7','#aa352e']
 const color=i=>palette[i]||`hsl(${i*137.5%360} 65% 36%)`
 const busy=new Set()
 function age(t){
- if(!t)return 'Ждём данные'
+ if(!t)return tr('Waiting for data','Ждём данные')
  const minutes=Math.floor((Date.now()-t)/60000)
- if(minutes<=0)return '< 1 мин'
- if(minutes<60)return minutes+' мин назад'
- return Math.floor(minutes/60)+' ч назад'
+ if(minutes<=0)return `< 1 ${tr('min','мин')}`
+ if(minutes<60)return minutes+` ${tr('min ago','мин назад')}`
+ return Math.floor(minutes/60)+` ${tr('h ago','ч назад')}`
 }
 function line(points,low,high,tone,start,end){
  let path='',dots='',previous
@@ -40,7 +40,7 @@ function plot(series,big=false,start=from,end=to){
  for(const {points} of series)for(const p of points){
   low=Math.min(low,p[1]);high=Math.max(high,p[1])
  }
- if(!Number.isFinite(low))return big?'<span class="empty">Нет измерений за период</span>':'<span class="spark"></span>'
+ if(!Number.isFinite(low))return big?`<span class="empty">${tr('No readings in this range','Нет измерений за период')}</span>`:'<span class="spark"></span>'
  low=Math.floor(low-.05);high=Math.ceil(high+.05)
  let labels=''
  if(big)for(let j=0;j<=2;j++)labels+='<span class="tick" style="top:'+(5+j*45)+'%">'+fmt(high-(high-low)*j/2)+'</span>'
@@ -58,16 +58,16 @@ function nearest(points,t){
  if(p[2]?t>=p[0]&&t<p[0]+p[2]:Math.abs(p[0]-t)<=3600000)return p
 }
 function offlineLabel(c){
- if(!state.Online)return 'Нет связи с MQTT'
- if(c.SensorOffline&&c.ControlOffline)return 'Нет связи'
- if(c.SensorOffline)return c.Control&&c.Control!==c.Sensor?'Нет связи с датчиком':'Нет связи'
- if(c.ControlOffline)return c.Icon==='boiler'?'Нет связи с реле':'Нет связи'
+ if(!state.Online)return `${tr('Disconnected from','Нет связи с')} MQTT`
+ if(c.SensorOffline&&c.ControlOffline)return tr('Offline','Нет связи')
+ if(c.SensorOffline)return c.Control&&c.Control!==c.Sensor?tr('Sensor offline','Нет связи с датчиком'):tr('Offline','Нет связи')
+ if(c.ControlOffline)return c.Icon==='boiler'?tr('Relay offline','Нет связи с реле'):tr('Offline','Нет связи')
  return ''
 }
 function cardStatus(c){
  const offline=offlineLabel(c)
  if(offline)return '<small class="offline-label">'+offline+'</small>'
- if(c.Cached)return '<small>Кэш'+(c.Updated?' · '+escapeText(age(c.Updated)):'')+'</small>'
+ if(c.Cached)return `<small>${tr('Cached','Кэш')}`+(c.Updated?' · '+escapeText(age(c.Updated)):'')+'</small>'
  const stale=c.Updated&&Date.now()-c.Updated>(c.FreshMinutes||30)*60000
  return '<small class="'+(stale?'stale':'')+'">'+escapeText(age(c.Updated))+'</small>'
 }
@@ -79,33 +79,33 @@ function isHeating(c){
 }
 function power(c){
  if(!c.Power)return ''
- const text=c.Enabled==null?'—':c.Enabled?'Вкл':'Выкл'
- return `<button class="power${isHeating(c)?" is-heating":""}" role="switch" aria-label="Питание · ${escapeText(c.Name)}" aria-checked="${!!c.Enabled}" data-power="${c.ID}"
+ const text=c.Enabled==null?'—':c.Enabled?tr('On','Вкл'):tr('Off','Выкл')
+ return `<button class="power${isHeating(c)?" is-heating":""}" role="switch" aria-label="${tr('Power','Питание')} · ${escapeText(displayName(c.Name))}" aria-checked="${!!c.Enabled}" data-power="${c.ID}"
  ${!state.Writable||!c.CanPower||c.Enabled==null||busy.has(c.ID)?'disabled':''}><span>${busy.has(c.ID)?'…':text}</span><i></i></button>`
 }
 function stepper(c){
  if(!c.Setpoint)return ''
  const disabled=!state.Writable||!c.CanSet||c.Target==null||busy.has(c.ID)
  return `<div class="stepper">
- <button aria-label="Снизить температуру · ${escapeText(c.Name)}" data-id="${c.ID}" data-step="-1" ${disabled||c.Target<=c.Min?'disabled':''}>−</button>
- <output><em>Задано</em>${fmt(c.Target)}</output>
- <button aria-label="Повысить температуру · ${escapeText(c.Name)}" data-id="${c.ID}" data-step="1" ${disabled||c.Target>=c.Max?'disabled':''}>+</button></div>`
+ <button aria-label="${tr('Lower temperature','Снизить температуру')} · ${escapeText(displayName(c.Name))}" data-id="${c.ID}" data-step="-1" ${disabled||c.Target<=c.Min?'disabled':''}>−</button>
+ <output><em>${tr('Target','Задано')}</em>${fmt(c.Target)}</output>
+ <button aria-label="${tr('Raise temperature','Повысить температуру')} · ${escapeText(displayName(c.Name))}" data-id="${c.ID}" data-step="1" ${disabled||c.Target>=c.Max?'disabled':''}>+</button></div>`
 }
 function render(){
  updateTabs()
- const label=state.Online?(state.Writable?'В сети':'Только чтение'):'Нет связи с MQTT'
- $('.stamp').textContent=(state.Demo?'Демо · ':'')+label
+ const label=state.Online?(state.Writable?tr('Online','В сети'):tr('Read only','Только чтение')):`${tr('Disconnected from','Нет связи с')} MQTT`
+ $('.stamp').textContent=(state.Demo?`${tr('Demo','Демо')} · `:'')+label
  $('.stamp').classList.toggle('down',!state.Online)
- $('footer').textContent=(state.Demo?'Изолированный стенд · ':'')+'Время местное · Оранжевый — идёт нагрев · Зелёный — питание включено · Серый — нет связи · Штриховка — нет данных'
- $('.tabs').innerHTML=[6,24,168,720,0,8760,26280,35040].map(h=>`<button aria-pressed="${hours===h}" data-period="${h}">${periods[h]}</button>`).join('')+`<button data-range aria-pressed="${!!custom}">Свой период</button>`
+ $('footer').textContent=(state.Demo?`${tr('Isolated demo','Изолированный стенд')} · `:'')+tr('Local time · Orange means heating · Green means powered on · Grey means offline · Stripes indicate missing data','Время местное · Оранжевый — идёт нагрев · Зелёный — питание включено · Серый — нет связи · Штриховка — нет данных')
+ $('.tabs').innerHTML=[6,24,48,168,720,0,8760,26280,35040].map(h=>`<button aria-pressed="${hours===h}" data-period="${h}">${periods[h]}</button>`).join('')+`<button data-range aria-pressed="${!!custom}">${tr('Custom range','Свой период')}</button>`
  $('.grid').innerHTML=state.Cards.map(c=>`<div class="tile${offlineLabel(c)?" is-offline":isHeating(c)?" is-heating":""}"><button class="sensor" aria-pressed="${selected.has(c.ID)}" data-select="${c.ID}">
- <span class="name"><span class="icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="${icons[c.Icon]||icons.bed}"/></svg></span>${escapeText(c.Name)}</span>
+ <span class="name"><span class="icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="${icons[c.Icon]||icons.bed}"/></svg></span>${escapeText(displayName(c.Name))}</span>
  ${cardStatus(c)}
- <span class="val">${c.SensorOffline||c.Cached||!state.Online?'<em>Последнее</em>':c.Setpoint?'<em>Сейчас</em>':''}${fmt(c.Value)}</span>${plot([{points:dayPoints(c),tone:"currentColor"}],false,Date.now()-86400000,Date.now())}
- ${c.Watts==null?'':'<span class="hum">'+c.Watts+' Вт</span>'}
- ${c.Humidity==null?'':'<span class="hum">Влажность '+c.Humidity+'%</span>'}</button>
+ <span class="val">${c.SensorOffline||c.Cached||!state.Online?`<em>${tr('Last','Последнее')}</em>`:c.Setpoint?`<em>${tr('Now','Сейчас')}</em>`:''}${fmt(c.Value)}</span>${plot([{points:dayPoints(c),tone:"currentColor"}],false,Date.now()-86400000,Date.now())}
+ ${c.Watts==null?'':'<span class="hum">'+c.Watts+` ${tr('W','Вт')}</span>`}
+ ${c.Humidity==null?'':`<span class="hum">${tr('Humidity','Влажность')} `+c.Humidity+'%</span>'}</button>
  ${tileSummary(c)}
- ${c.Power||c.Setpoint?`<div class="controls">${stepper(c)}${c.Power?'<button class="more" data-device-menu="'+c.ID+'">'+(c.Icon==="boiler"?"Нагрев и таймер":"Управление")+' ↗</button>':""}${power(c)}</div>`:''}</div>`).join('')
+ ${c.Power||c.Setpoint?`<div class="controls">${stepper(c)}${c.Power?'<button class="more" data-device-menu="'+c.ID+'">'+(c.Icon==="boiler"?tr('Heat & timer','Нагрев и таймер'):tr('Controls','Управление'))+' ↗</button>':""}${power(c)}</div>`:''}</div>`).join('')
  rooms()
  detail()
 }
@@ -139,39 +139,39 @@ function detail(){
    known+=b-a
    if(value===1){
     duration+=b-a
-    events.push({start,name:d.Name,end:list[j+1]?.[0]<=to?list[j+1]:null,before:start<from,observed:j===0||list[j-1]?.[1]===-1})
+    events.push({start,name:displayName(d.Name),end:list[j+1]?.[0]<=to?list[j+1]:null,before:start<from,observed:j===0||list[j-1]?.[1]===-1})
    }
    bars+=`<i class="${value?'on':'idle'}" style="left:${100*(a-from)/(to-from)}%;width:${100*(b-a)/(to-from)}%" title="${full(a)} – ${full(b)}"></i>`
   }
-  const name=escapeText(d.Name)+(d.Setpoint?' · пол':' · реле')
-  return `<div style="--tone:${d.tone}"><div class="row heating"><span class="key">${name}</span>${known?Math.floor(duration/3600000)+' ч '+Math.floor(duration/60000)%60+' мин':'Нет данных'}</div><div class="track">${bars}</div></div>`
+  const name=escapeText(displayName(d.Name))+(d.Setpoint?` · ${tr('floor','пол')}`:` · ${tr('relay','реле')}`)
+  return `<div style="--tone:${d.tone}"><div class="row heating"><span class="key">${name}</span>${known?Math.floor(duration/3600000)+` ${tr('h','ч')} `+Math.floor(duration/60000)%60+` ${tr('min','мин')}`:tr('No data','Нет данных')}</div><div class="track">${bars}</div></div>`
  }).join('')
  const opened=$('.chart-bottom details')?.open
  const ticks=6
  const span=to-from
- const clock=new Intl.DateTimeFormat('ru',{hour:'2-digit',minute:'2-digit',second:span<360000?'2-digit':undefined})
- const date=new Intl.DateTimeFormat('ru',span>300*86400000?{month:'short',year:'2-digit'}:{day:'2-digit',month:'2-digit'})
+ const clock=new Intl.DateTimeFormat(locale,{hour:'2-digit',minute:'2-digit',second:span<360000?'2-digit':undefined})
+ const date=new Intl.DateTimeFormat(locale,span>300*86400000?{month:'short',year:'2-digit'}:{day:'2-digit',month:'2-digit'})
  const withDates=span>86400000&&span<6*86400000
  const label=t=>withDates?date.format(t)+'<br>'+clock.format(t):span<=86400000?clock.format(t):date.format(t)
- $('.chart-top').innerHTML=`<div class="row"><h2>Температура</h2><button class="all" data-all aria-pressed="${chosen.length===series.length}">Все · ${series.length}</button></div>
- <div class="legend" role="group" aria-label="Датчики на графике">${series.map(d=>`<button data-series="${d.ID}" aria-pressed="${selected.has(d.ID)}" style="--tone:${d.tone}">
- <span>${escapeText(d.Name)}${d.Setpoint?' · пол':''}</span><b>${selected.has(d.ID)?fmt(d.points.at(-1)?.[1]):''}</b></button>`).join('')}</div>
+ $('.chart-top').innerHTML=`<div class="row"><h2>${tr('Temperature','Температура')}</h2><button class="all" data-all aria-pressed="${chosen.length===series.length}">${tr('All','Все')} · ${series.length}</button></div>
+ <div class="legend" role="group" aria-label="${tr('Chart sensors','Датчики на графике')}">${series.map(d=>`<button data-series="${d.ID}" aria-pressed="${selected.has(d.ID)}" style="--tone:${d.tone}">
+ <span>${escapeText(displayName(d.Name))}${d.Setpoint?` · ${tr('floor','пол')}`:''}</span><b>${selected.has(d.ID)?fmt(d.points.at(-1)?.[1]):''}</b></button>`).join('')}</div>
  <div class="chart-toolbar">
  <button data-range class="interval">${rangeLabel(from)} — ${rangeLabel(to)}</button>
- <div class="zoom-buttons"><button data-zoom="2" aria-label="Отдалить" ${zoom?'':'disabled'}>−</button><button data-zoom="0" ${zoom?'':'disabled'}>Сбросить</button><button data-zoom="0.5" aria-label="Приблизить" ${span<=60000?'disabled':''}>+</button></div>
+ <div class="zoom-buttons"><button data-zoom="2" aria-label="${tr('Zoom out','Отдалить')}" ${zoom?'':'disabled'}>−</button><button data-zoom="0" ${zoom?'':'disabled'}>${tr('Reset','Сбросить')}</button><button data-zoom="0.5" aria-label="${tr('Zoom in','Приблизить')}" ${span<=60000?'disabled':''}>+</button></div>
  </div>
- <div class="cursor-time">${chosen.length} из ${series.length} · Масштаб колесом или двумя пальцами</div>
- ${c?.Power?`<div class="controlrow"><div class="readings"><span><em>${offlineLabel(c)||"Сейчас"}</em>${fmt(c.Value)}</span>${c.Setpoint?'<span><em>Задано</em>'+fmt(c.Target)+'</span>':''}</div>${power(c)}</div>`:''}
+ <div class="cursor-time">${chosen.length} ${tr('of','из')} ${series.length} · ${tr('Scroll or pinch to zoom','Масштаб колесом или двумя пальцами')}</div>
+ ${c?.Power?`<div class="controlrow"><div class="readings"><span><em>${offlineLabel(c)||tr('Now','Сейчас')}</em>${fmt(c.Value)}</span>${c.Setpoint?`<span><em>${tr('Target','Задано')}</em>`+fmt(c.Target)+'</span>':''}</div>${power(c)}</div>`:''}
  `
  $('.graph').innerHTML=`${plot(chosen,true,from,to)}<div class="tip"><span></span></div>`
  $('.chart-bottom').innerHTML=`
  <div class="axis ${withDates?'two-lines':''}">${Array.from({length:ticks+1},(_,i)=>`<span style="left:${100*i/ticks}%">${label(from+i*(to-from)/ticks)}</span>`).join('')}</div>
- ${chosen.some(d=>d.points[0]?.[2])?'<div class="empty">Старше трёх месяцев — средние значения. Минимум и максимум в подсказке.</div>':''}
- ${tracks}<details ${tracks?'':'hidden'} ${opened?'open':''}><summary>Журнал нагрева · ${events.length}</summary></details>`
+ ${chosen.some(d=>d.points[0]?.[2])?`<div class="empty">${tr('Readings older than three months are averaged. Hover or tap for the minimum and maximum','Старше трёх месяцев — средние значения. Минимум и максимум в подсказке')}.</div>`:''}
+ ${tracks}<details ${tracks?'':'hidden'} ${opened?'open':''}><summary>${tr('Heating log','Журнал нагрева')} · ${events.length}</summary></details>`
  const journal=$('.chart-bottom details')
  function showJournal(){
   if(!journal.open||journal.childElementCount>1)return
-  journal.insertAdjacentHTML('beforeend',events.sort((a,b)=>b.start-a.start).map(e=>`<div class="row event"><span>${escapeText(e.name)}</span><span>${e.before?'До начала периода':(e.observed?'Замечено ':'')+full(e.start)} – ${e.end?(e.end[1]<0?'Связь потеряна ':'')+full(e.end[0]):(zoom||custom?'До конца периода':'сейчас')}</span></div>`).join(''))
+  journal.insertAdjacentHTML('beforeend',events.sort((a,b)=>b.start-a.start).map(e=>`<div class="row event"><span>${escapeText(displayName(e.name))}</span><span>${e.before?tr('Before start','До начала периода'):(e.observed?`${tr('Observed','Замечено')} `:'')+full(e.start)} – ${e.end?(e.end[1]<0?`${tr('Connection lost','Связь потеряна')} `:'')+full(e.end[0]):(zoom||custom?tr('Through end','До конца периода'):tr('now','сейчас'))}</span></div>`).join(''))
  }
  journal.ontoggle=showJournal
  showJournal()
@@ -194,7 +194,7 @@ function detail(){
    if(c){
     tip.firstChild.hidden=false
     tip.firstChild.style.transform=x>.5?'translateX(-100%)':'none'
-    tip.firstChild.textContent=full(p[0])+' · '+fmt(p[1])+(p[2]?' ('+p[2]/60000+' мин)':'')
+    tip.firstChild.textContent=full(p[0])+' · '+fmt(p[1])+(p[2]?' ('+p[2]/60000+` ${tr('min','мин')})`:'')
    }
   })
  }
@@ -242,7 +242,7 @@ async function refresh(){
   refreshHistory()
  }catch(err){
   if(state){state.Writable=false;state.Online=false;render()}
-  $('.stamp').textContent='Нет связи с сервером'
+  $('.stamp').textContent=tr('Server offline','Нет связи с сервером')
   console.error(err)
  }finally{
   readingState=false
@@ -276,7 +276,7 @@ async function refreshHistory(){
   cachedPeriod=key;if(reload)loadedAt=Date.now()
   render()
  }catch(err){
-  notice('Не удалось обновить историю')
+  notice(tr('Could not refresh history','Не удалось обновить историю'))
   console.error(err)
  }finally{
   loading=false
@@ -290,7 +290,7 @@ async function control(c,step){
  try{
   const response=await fetch('/api/control',{method:'POST',headers:{'Content-Type':'application/json','X-LightHA':'1'},body:JSON.stringify(body)})
   if(!response.ok)throw Error(response.status)
- }catch{notice(c.Name+' · Нет подтверждения. Проверьте устройство.')}
+ }catch{notice(displayName(c.Name)+` · ${tr('No confirmation. Check the device','Нет подтверждения. Проверьте устройство')}.`)}
  finally{busy.delete(c.ID);refresh()}
 }
 function showSeries(ids){
@@ -334,7 +334,7 @@ const localInput=t=>{
  const d=new Date(t)
  return new Date(t-d.getTimezoneOffset()*60000).toISOString().slice(0,16)
 }
-const rangeLabel=t=>new Date(t).toLocaleString('ru',{dateStyle:'short',timeStyle:'short'})
+const rangeLabel=t=>new Date(t).toLocaleString(locale,{dateStyle:'short',timeStyle:'short'})
 function openRange(){
  const [a,b]=windowRange()
  $('#start').value=localInput(a)
@@ -354,7 +354,7 @@ $('#date-form').onsubmit=e=>{
  e.preventDefault()
  const a=Date.parse($('#start').value),b=Date.parse($('#end').value)
  if(!(a>0 && a<b && b<=Date.now())||b-a>3660*86400000){
-  $('#range-error').textContent='Выберите начало раньше конца и период до 10 лет, без будущих дат.'
+  $('#range-error').textContent=`${tr('Choose a start before the end, up to 10 years apart, with no future dates','Выберите начало раньше конца и период до 10 лет, без будущих дат')}.`
   return
  }
  dialog.close()
