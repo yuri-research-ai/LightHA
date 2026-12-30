@@ -461,7 +461,7 @@ func (a *app) ingest(topic string, payload []byte, retained bool, now int64) err
 			active := boolean(data[c.Running], c.Heating, c.Idle)
 			if c.Running == "" {
 				active = boolean(data[c.Power], c.On, c.Off)
-			} else if next.Enabled != nil && !*next.Enabled {
+			} else if _, reported := data[c.Power]; reported && next.Enabled != nil && !*next.Enabled {
 				// Switching off ends the cycle even without a separate idle report.
 				active = next.Enabled
 			}

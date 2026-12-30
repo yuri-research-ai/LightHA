@@ -1,11 +1,10 @@
-name: Синхронизация термостата 3 с термостатом 2
+name: Гостиная 3 — повторять нагрев термостата 2
 type: reassert
 dry_run: true
 mode: queued
-check_interval: 1s
+priority: 10
+check_interval: 1m
 master: living2
 action:
   device: living3
-  copy_power: true
-  setpoint: master
-  local_temperature_calibration: master
+  follow_heating: true

@@ -11,7 +11,7 @@ import (
 type replayStream struct {
 	temp, humidity, watts, target, calibration, mode [][]any
 	master                                           bool
-	relay                                            [][2]int64
+	relay, active                                    [][2]int64
 }
 
 func (s *replayStream) advance(c Card, at int64) Card {
@@ -40,6 +40,19 @@ func (s *replayStream) advance(c Card, at int64) Card {
 		}
 		v := ev[1] == 1
 		c.Enabled = &v
+	}
+	for len(s.active) > 0 && s.active[0][0] <= at {
+		ev := s.active[0]
+		s.active = s.active[1:]
+		c.Active = nil
+		if ev[1] >= 0 {
+			v := ev[1] == 1
+			c.Active = &v
+		}
+	}
+	// Activity history records transitions and gaps, not every report.
+	if c.Active != nil {
+		c.ActiveAt = at
 	}
 	pull(&s.target, &c.Target, &c.targetAt, false)
 	pull(&s.calibration, &c.calibration, &c.calibrationAt, false)
@@ -146,6 +159,9 @@ func (a *app) replay(w http.ResponseWriter, req *http.Request) {
 			events = append(head, events...)
 		}
 		stream := &replayStream{temp: h.Points, humidity: hum.Points, watts: p.Points, relay: events, master: id == cfg.Master}
+		if cfg.followsHeating() {
+			stream.active = h.Events
+		}
 		if stream.master || id == cfg.destination() && cfg.Action.climate() {
 			for key, points := range map[string]*[][]any{":target": &stream.target, ":calibration": &stream.calibration, ":mode": &stream.mode} {
 				data, err := readHistory(a.db, id+key, begin, end.UnixMilli())

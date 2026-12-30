@@ -527,6 +527,9 @@ func (r *rule) decide(now time.Time, cards map[string]Card) (fire, changed bool)
 	if cfg.Type == "state" || cfg.Type == "reassert" {
 		r.beginCheck(at, cards)
 	}
+	if cfg.followsHeating() {
+		return r.followHeating(cards, at)
+	}
 	ok, problem, why := r.evaluate(cards, at)
 	if problem != "" {
 		r.waiting(problem)
@@ -693,6 +696,11 @@ func (e *engine) dispatch(ctx context.Context, id string, r *rule, now time.Time
 	cards := map[string]Card{}
 	for _, c := range e.app.cards {
 		cards[c.ID] = *c
+		if online && !e.dry && !r.cfg.DryRun && r.cfg.followsHeating() && (c.ID == r.cfg.Master || c.ID == r.cfg.destination()) && !c.offline && !c.controlOffline && c.control != "" {
+			if _, valid := c.heatingState(now.Add(*r.cfg.CheckInterval).UnixMilli()); !valid {
+				e.app.queueStatus(c.control)
+			}
+		}
 	}
 	e.app.mu.Unlock()
 	if !online {

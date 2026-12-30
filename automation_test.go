@@ -405,6 +405,19 @@ func automationExample(t *testing.T, name string) string {
 	return string(data)
 }
 
+const legacyMirror = `name: Синхронизация термостата 3 с термостатом 2
+type: reassert
+dry_run: true
+mode: queued
+check_interval: 1s
+master: living2
+action:
+  device: living3
+  copy_power: true
+  setpoint: master
+  local_temperature_calibration: master
+`
+
 func TestClimateConfig(t *testing.T) {
 	names := map[string]string{"boiler": "Boiler", "outside": "Outside", "living1": "Room", "living2": "Master", "living3": "Follower", "kitchen": "Kitchen", "bedroom": "Bedroom", "bathroom": "Bathroom"}
 	files, err := filepath.Glob("examples/automations/*.yaml")
@@ -416,7 +429,7 @@ func TestClimateConfig(t *testing.T) {
 		check(t, err)
 		when, what := cfg.describe(names)
 		label := when + what
-		for k, part := range map[string]string{"water-heater": "≥ 50", "outdoor-gate": "иначе Выключить", "mirror": "калибровка от мастера"} {
+		for k, part := range map[string]string{"water-heater": "≥ 50", "outdoor-gate": "иначе Выключить", "mirror": "по нагреву"} {
 			if strings.Contains(file, k) && (!cfg.DryRun || !strings.Contains(label, part)) {
 				t.Fatal(file, label)
 			}
@@ -424,7 +437,7 @@ func TestClimateConfig(t *testing.T) {
 	}
 	cut := automationExample(t, "water-heater-cutout")
 	gate := automationExample(t, "outdoor-gate-living1")
-	mirror := automationExample(t, "t3-mirror")
+	mirror := legacyMirror
 	for _, test := range [][3]string{
 		{cut, "above: 50", "above: 50\n    below: 55"}, {cut, "above: 50", "above: .nan"}, {cut, "power: false", "power: true"}, {cut, "temperature", "humidity"},
 		{gate, "sensor_below: living1", "sensor_below: outside"}, {gate, "sensor_below: living1", "sensor_below: missing"}, {gate, "else_power: false", "else_power: true"},

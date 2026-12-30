@@ -62,12 +62,14 @@
         "power": {"type":"boolean"},
         "else_power": {"type":"boolean"},
         "copy_power": {"type":"boolean"},
+        "follow_heating": {"type":"boolean"},
         "setpoint": {"oneOf":[{"type":"number"},{"const":"master"}]},
         "local_temperature_calibration": {"oneOf":[{"type":"number"},{"const":"master"}]}
       },
       "required": ["device"],
       "anyOf": [
         {"required":["power"]},
+        {"properties":{"follow_heating":{"const":true}},"required":["follow_heating"]},
         {"properties":{"copy_power":{"const":true}},"required":["copy_power"]},
         {"required":["setpoint"]},
         {"required":["local_temperature_calibration"]}
@@ -214,6 +216,18 @@
   ],
   "allOf": [
     {"if":{"required":["local_temperature_calibration"]},"then":{"required":["weekly"],"properties":{"type":{"const":"thermostat"}}}},
+    {
+      "if":{"required":["action"],"properties":{"action":{"required":["follow_heating"],"properties":{"follow_heating":{"const":true}}}}},
+      "then":{
+        "required":["master","check_interval"],
+        "properties":{
+          "type":{"const":"reassert"},
+          "conditions":{"maxItems":0},
+          "additional":{"maxItems":0},
+          "action":{"not":{"anyOf":[{"required":["power"]},{"required":["else_power"]},{"required":["copy_power"]},{"required":["setpoint"]},{"required":["local_temperature_calibration"]}]}}
+        }
+      }
+    },
     {"if":{"required":["mode"]},"then":{"properties":{"type":{"const":"reassert"}}}},
     {
       "if": {"required":["check_interval"]},
@@ -255,6 +269,7 @@
         "properties": {
           "action": {
             "anyOf": [
+              {"properties":{"follow_heating":{"const":true}},"required":["follow_heating"]},
               {"properties":{"copy_power":{"const":true}},"required":["copy_power"]},
               {"required":["setpoint"],"properties":{"setpoint":{"const":"master"}}},
               {

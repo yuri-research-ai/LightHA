@@ -238,7 +238,7 @@ func TestScheduledOffset(t *testing.T) {
 }
 func TestMirrorOffsetPriority(t *testing.T) {
 	names := map[string]string{"living2": "Master", "living3": "Follower"}
-	cfg, err := decodeConfig(automationExample(t, "t3-mirror"), names)
+	cfg, err := decodeConfig(legacyMirror, names)
 	check(t, err)
 	schedule, err := decodeConfig(automationExample(t, "thermostat-living3"), names)
 	check(t, err)

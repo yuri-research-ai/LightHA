@@ -35,7 +35,7 @@ func (v *climateValue) label() string {
 	return fmt.Sprintf("%g °C", v.value)
 }
 func (a *ruleAction) climate() bool {
-	return a != nil && (a.Setpoint != nil || a.Calibration != nil || a.CopyPower)
+	return a != nil && (a.Setpoint != nil || a.Calibration != nil || a.CopyPower || a.FollowHeating)
 }
 func (c ruleConfig) validateAction(names map[string]string) error {
 	a := c.Action
@@ -54,7 +54,10 @@ func (c ruleConfig) validateAction(names map[string]string) error {
 	if a.climate() && (c.Protective || len(c.Additional) > 0 || a.CopyPower && a.Power != nil) {
 		return fmt.Errorf("несовместимые действия термостата")
 	}
-	copyFields := a.CopyPower || a.Setpoint != nil && a.Setpoint.master || a.Calibration != nil && a.Calibration.master
+	if a.FollowHeating && (c.Type != "reassert" || a.Power != nil || a.CopyPower || a.Setpoint != nil || a.Calibration != nil || a.ElsePower != nil || len(c.Conditions) > 0) {
+		return fmt.Errorf("follow_heating требует reassert без других действий и условий")
+	}
+	copyFields := a.FollowHeating || a.CopyPower || a.Setpoint != nil && a.Setpoint.master || a.Calibration != nil && a.Calibration.master
 	if copyFields != (c.Master != "") || copyFields && (names[c.Master] == "" || c.Master == a.Device) {
 		return fmt.Errorf("укажите отдельный master для копируемых свойств")
 	}
@@ -65,6 +68,9 @@ func (c ruleConfig) validateAction(names map[string]string) error {
 }
 func (c ruleConfig) actionDescription(names map[string]string) string {
 	a := c.Action
+	if a.FollowHeating {
+		return "Следовать за " + names[c.Master] + " по нагреву · включить и задать максимум или выключить и задать минимум, включая manual"
+	}
 	var parts []string
 	if a.Power != nil {
 		parts = append(parts, powerWord(*a.Power))
@@ -89,6 +95,7 @@ func (c ruleConfig) actionDescription(names map[string]string) string {
 
 // Values point to immutable MQTT snapshots, never to mutable card fields.
 type climateUpdate struct {
+	followHeating                          bool
 	target, calibration                    *float64
 	master                                 string
 	copyPower, copyTarget, copyCalibration bool
@@ -107,6 +114,10 @@ func (cmd Command) current(cards []*Card, now int64) bool {
 		}
 		if c.offline || c.controlOffline {
 			return false
+		}
+		if x.followHeating {
+			heating, known := c.heatingState(now)
+			return known && heating == *cmd.Power
 		}
 		if x.copyPower && (c.Enabled == nil || *c.Enabled != *cmd.Power || !c.fresh(c.powerTime, now)) {
 			return false
@@ -183,7 +194,7 @@ func (c Card) fields(cmd Command) map[string]any {
 		payload[c.Power] = value
 	}
 	if v := cmd.climate.target; v != nil {
-		if c.thermo.compatible && c.thermo.mode == "manual" {
+		if !cmd.climate.followHeating && c.thermo.compatible && c.thermo.mode == "manual" {
 			return nil
 		}
 		if !c.CanSet || !validNumber(*v, c.Min, c.Max, c.Step) {

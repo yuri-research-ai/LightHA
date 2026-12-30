@@ -134,6 +134,13 @@ func (a *app) send(ctx context.Context, input Command) (int, string) {
 	var fields map[string]any
 	for _, c := range a.cards {
 		if c.ID == input.ID {
+			if input.climate != nil && input.climate.followHeating {
+				active, known := c.heatingState(time.Now().UnixMilli())
+				if !known || active == *input.Power || a.ops.overrides[c.ID].Until > time.Now().UnixMilli() {
+					a.mu.Unlock()
+					return 409, "Состояние ведомого изменилось или управление приостановлено"
+				}
+			}
 			fields = c.fields(input)
 			topic = a.prefix + "/" + c.control + "/set"
 		}

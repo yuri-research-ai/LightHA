@@ -15,14 +15,16 @@ type extraAction struct {
 	Power  *bool
 }
 type ruleAction struct {
-	Device      string
-	Power       *bool
-	ElsePower   *bool `yaml:"else_power"`
-	CopyPower   bool  `yaml:"copy_power"`
-	Setpoint    *climateValue
-	Calibration *climateValue `yaml:"local_temperature_calibration"`
+	FollowHeating bool `yaml:"follow_heating"`
+	Device        string
+	Power         *bool
+	ElsePower     *bool `yaml:"else_power"`
+	CopyPower     bool  `yaml:"copy_power"`
+	Setpoint      *climateValue
+	Calibration   *climateValue `yaml:"local_temperature_calibration"`
 }
 type ruleConfig struct {
+	following              bool
 	Offset                 *float64 `yaml:"local_temperature_calibration"`
 	Weekly                 *weeklyProgram
 	TimeStart              string `yaml:"time_start"`
@@ -233,9 +235,14 @@ func (r ruleConfig) describe(names map[string]string) (string, string) {
 	when := "По состоянию"
 	if r.Type == "reassert" {
 		when = "Повторная установка"
+		if r.Action.FollowHeating {
+			when = "Сверка нагрева"
+		}
 	}
 	if d := r.CheckInterval; d != nil {
-		if *d%time.Minute == 0 {
+		if *d == time.Minute {
+			when += " · раз в минуту"
+		} else if *d%time.Minute == 0 {
 			when += fmt.Sprintf(" · каждые %d мин", int(d.Minutes()))
 		} else {
 			when += fmt.Sprintf(" · каждые %d с", int(d.Seconds()))

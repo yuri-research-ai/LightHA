@@ -305,7 +305,7 @@ func (r *rule) thermostatCheck(now time.Time, cards map[string]Card) (bool, bool
 				mismatch = "Первичная загрузка расписания и поправки"
 			case s.program != nil && c.fresh(s.programAt, at) && *s.program != expected:
 				mismatch = "Программа устройства отличается"
-			case *c.Enabled && freshTarget && *c.Target != float64(slot.Temperature) && now.Sub(start) >= 3*time.Minute:
+			case !r.cfg.following && *c.Enabled && freshTarget && *c.Target != float64(slot.Temperature) && now.Sub(start) >= 3*time.Minute:
 				mismatch = "Уставка отличается от расписания"
 			case s.program == nil || !c.fresh(s.programAt, at):
 				reason = "Нет свежей программы устройства"
@@ -316,6 +316,8 @@ func (r *rule) thermostatCheck(now time.Time, cards map[string]Card) (bool, bool
 				reason = "Программа совпадает · питание выключено"
 			case !freshTarget:
 				reason = "Программа совпадает · нет свежей уставки"
+			case r.cfg.following:
+				reason = "Ведомый термостат · уставка управляется по нагреву мастера"
 			case *c.Target != float64(slot.Temperature):
 				reason = "Ожидание переключения периода"
 			default:
@@ -364,6 +366,15 @@ func (cmd Command) confirmation() string {
 // A thermostat with its own offset must not have it overwritten every
 // second by the mirror. A simulation never changes a live mirror.
 func (e *engine) effectiveConfig(cfg ruleConfig) ruleConfig {
+	if cfg.Type == "thermostat" {
+		for _, r := range e.rules {
+			if r.Enabled && r.cfg.followsHeating() && r.cfg.destination() == cfg.Device && (!r.cfg.DryRun || cfg.DryRun || e.dry) {
+				cfg.following = true
+				break
+			}
+		}
+		return cfg
+	}
 	a := cfg.Action
 	if cfg.Type != "reassert" || a == nil || a.Calibration == nil || !a.Calibration.master || (!a.CopyPower && a.Power == nil && a.Setpoint == nil) {
 		return cfg

@@ -330,7 +330,7 @@ func TestQueuedMirror(t *testing.T) {
 		t.Fatal(a.cards[2])
 	}
 	const id = "t3-mirror.yaml"
-	src := automationExample(t, "t3-mirror")
+	src := legacyMirror
 	path := filepath.Join(e.dir, id)
 	check(t, os.WriteFile(path, []byte(src), 0600))
 	e.reload()
