@@ -106,11 +106,11 @@
           "equals": {"type":"number","minimum":0},
           "power": {"type":"boolean"},
           "for": {"type":"string","minLength":1},
-          "above": {"type":"number","description":"Температура ≥ порога в °C"},
+          "above": {"type":"number","description":"Temperature greater than or equal to this threshold in °C"},
           "sensor_below": {
             "type": "string",
             "minLength": 1,
-            "description": "Температура строго ниже температуры указанной зоны"
+            "description": "Temperature strictly below the current reading in the specified zone"
           }
         },
         "oneOf": [

@@ -1,41 +1,39 @@
-# LightHA
+# LightHA requirements
 
-## Требования
+## Platform and interface
 
-- Поддерживаем только Zigbee2MQTT. LightHA подключается к существующему MQTT-брокеру как отдельный клиент и работает параллельно с Home Assistant.
-- Бэкенд пишем на Go. Финальный этап сборки Docker-образа приложения использует `FROM scratch`. История сохраняется при пересоздании контейнеров.
-- Дашборд открывается без авторизации. На нём видны температуры всех датчиков и время последнего обновления. Показания обновляются без перезагрузки страницы.
-- Минималистичный адаптивный интерфейс для смартфонов и настольных компьютеров. Карточки, графики и выбор периода доступны с сенсорного экрана и мышью. На узком экране нет горизонтальной прокрутки страницы.
-- Можно посмотреть графики температуры и сопоставить их с периодами работы тёплого пола и нагрева воды. Видны моменты включения и выключения. Пропуски наблюдений отличимы от выключенного состояния.
-- Предусмотреть добавление логики включения и выключения без собственного языка правил. Разметку и логику можно задавать в коде, параметры выносить в конфигурацию.
+- Support Zigbee2MQTT only. Connect to the existing MQTT broker as a separate client alongside Home Assistant.
+- Use Go for the backend and `FROM scratch` for the final Docker image. Preserve history when containers are recreated.
+- Open the dashboard without authentication. Show all sensor temperatures and the last update time. Refresh readings without reloading the page.
+- Keep the interface minimal and responsive on phones and desktops. Support touch and mouse input for cards, charts and time selection. Avoid horizontal page scrolling on narrow screens.
+- Show temperature history alongside floor heating and water heating intervals. Show on and off transitions and distinguish missing observations from periods when equipment was off.
+- Support new switching logic without introducing a custom rule language. Layout and logic can live in code, with parameters in configuration files.
 
-## Устройства дома
+## Home devices
 
-- Бойлер — отдельные выключатель и датчик температуры. Показывать вместе, различать питание и фактический нагрев.
-- Спальня и улица — по одному датчику температуры и влажности.
-- Шесть термостатов — три в гостиной, по одному на кухне, в спальне и в ванной при спальне. Показывать каждый отдельно, включая отдельный от термостата датчик воздуха спальни.
-- Для каждого термостата на дашборде и в детальном просмотре одновременно показывать фактическую температуру («Сейчас») и заданную («Задано»). Если значение недоступно, показывать прочерк.
-- Отдельным нажатием включать и выключать бойлер и каждый термостат из обзора и детального просмотра. Нажатие на показания открывает график. Отличать включённый режим термостата от фактического нагрева.
-- Основной макет для десктопа и смартфона — A (карточки). Выделять включённые устройства цветом и текстом, выбор для графика — рамкой. На каждой карточке термостата менять заданную температуру кнопками «−» и «+» с учётом диапазона и шага конкретной модели. Изменение температуры не переключает питание.
+- Show the boiler switch and separate tank temperature sensor together. Distinguish power from active heating.
+- Include one temperature and humidity sensor in the bedroom and another outdoors.
+- Show six individual thermostats, three in the living room and one each in the kitchen, bedroom and en suite bathroom. Keep the bedroom air sensor separate from the bedroom thermostat.
+- Show each thermostat’s actual temperature (**Now**) and setpoint (**Target**) together on the dashboard and in the detail view. Use a dash for missing values.
+- Provide a dedicated power button for the boiler and each thermostat in both views. Tapping the reading opens the chart. Distinguish an enabled thermostat from one actively heating.
+- Use card layout A on desktops and phones. Indicate power with colour and text and chart selection with a border. Each thermostat card needs **−** and **+** setpoint controls that respect the model’s range and step. Changing the setpoint must leave power unchanged.
 
-## Детализация истории
+## History and resolution
 
-- Выбор произвольного периода по дате и времени. Масштабирование по времени колесом мыши и двумя пальцами. При изменении масштаба синхронно обновлять график, полосы нагрева, длительности и журнал. Кнопка «Все» показывает все температуры, шесть полос тёплого пола и реле бойлера.
+- Allow arbitrary start and end dates and times. Support mouse-wheel and two-finger zoom. Keep the chart, heating tracks, durations and journal in sync as the visible interval changes. **All** shows every temperature, six floor heating tracks and the boiler relay.
+- Compare any combination of temperature sensors on one chart. Keep line colours stable when the selection changes. Remember the selection in the browser.
+- Store and display every reading from the last three calendar months with its original precision and timestamp, including repeated values. Charts and the API must use raw points regardless of screen width or selected range.
+- Use aggregates only for data older than three months. Join older summaries and recent readings without gaps or double counting across the boundary. Delete raw data only after successfully storing the summaries.
 
-- На одном графике можно сравнить любой набор температурных датчиков, включая все сразу. Цвета линий стабильны при смене набора. Выбор сохраняется в браузере.
+## Proposals for review
 
-- За последние три календарных месяца хранить и показывать каждое полученное измерение с исходной точностью и временем, включая повторяющиеся значения. Графики и API используют исходные точки независимо от ширины экрана и длины выбранного периода.
-- Агрегаты использовать только для данных старше трёх месяцев. Если выбранный период пересекает границу, объединять агрегаты за старую часть с исходными измерениями за свежую часть без пропусков и двойного учёта. Удалять исходные данные только после успешного сохранения сводок.
+- Start in read-only mode. Keep the unauthenticated dashboard on a trusted LAN. Decide which system controls each device before enabling automations.
+- Use 15-minute summaries from three months to three years and hourly summaries thereafter. Keep hourly summaries and exact switching events indefinitely. Do not archive full MQTT messages.
+- Store receipt time separately from device event time when available. Record commands and state reports separately. After a connection gap, assign an exact switching time only if the device provides one.
+- Check real messages to identify which devices report active heating and which report only a mode or relay state.
 
-## Предложения для согласования
+## Automations
 
-- Первую версию подключить только на чтение. Дашборд без авторизации оставить в доверенной локальной сети. Перед включением автоматик определить, какая система управляет каждым устройством.
-- Для истории старше трёх месяцев и до трёх лет использовать 15-минутные сводки, далее — часовые. Часовые сводки и точные события переключений хранить бессрочно. Полные MQTT-сообщения не архивировать.
-- Сохранять время получения состояния отдельно от времени события, если устройство сообщает его. Команда и сообщение о состоянии — разные записи. После разрыва связи не приписывать переключению точное время без данных от устройства.
-- Проверить на реальных сообщениях, какие устройства сообщают о работе нагревателя, а какие показывают только режим или состояние реле.
-
-## Автоматизации
-
-- Опциональная вкладка со списком, расписанием, действием, переключателем и журналом. Редактирование только через YAML, отдельный файл на каждую автоматизацию.
-- Перечитывать каталог раз в минуту. Неверный файл выделять красным с описанием ошибки. Остальные правила продолжают работать. Сохранять последнюю валидную версию, включённость и отложенные старты в SQLite. При первом появлении правила выключены.
-- В 19:00 рассчитать нагрев к 22:00 до 50 °C по отдельному датчику бойлера из расчёта 6 минут на градус. Независимо в 21:45 включить бойлер при температуре ниже 45 °C. Отдельно отключать включённое реле при нулевой мощности. Выдержки задавать в YAML.
+- Provide an optional tab listing each rule’s schedule, action, toggle and journal. Edit rules through YAML only, one file per automation.
+- Scan the directory once a minute. Highlight invalid files in red with an error message. Keep other rules running. Persist the last valid version, enabled state and pending starts in SQLite. New rules start disabled.
+- At 19:00, use the separate tank sensor and a rate of six minutes per degree to plan heating to 50 °C by 22:00. Independently switch on at 21:45 if the temperature is below 45 °C. Use a separate rule to turn off an enabled relay when power consumption is zero. Configure hold durations in YAML.

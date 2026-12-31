@@ -1,8 +1,8 @@
-# LightHA · управление домом
+# LightHA home controls and operations
 
-## Установка и проверка
+## Installation and validation
 
-Приложение по-прежнему собирается в один образ FROM scratch. В домашнем Compose каталог `./config` целиком монтируется в `/config` для чтения. Это позволяет видеть атомарные замены JSON и YAML. Храните там только конфигурацию LightHA. Секреты подключайте отдельно. Перед обновлением сохраните копию тома и конфигурации.
+LightHA builds into a single `FROM scratch` image. The home Compose setup mounts the entire `./config` directory read-only at `/config` so the app sees atomic replacements of JSON and YAML files. Keep only LightHA configuration there. Mount secrets separately. Back up the volume and configuration before upgrading.
 
 ```sh
 docker compose build app
@@ -10,38 +10,42 @@ docker compose run --rm --no-deps app check
 docker compose up -d --wait
 ```
 
-Команда check проверяет JSON, YAML и часовой пояс без MQTT, команд устройствам и открытия рабочей базы. Для установки с автоматизациями нужен каталог `config/automations`. Подсказки редактора для YAML описаны в [схеме](examples/automation.schema.json). Проверка в Go дополнительно контролирует связи, поля и границы.
+`check` validates JSON, YAML and the time zone without connecting to MQTT, sending commands or opening the live database. Create `config/automations` when enabling automations. Use the [YAML schema](examples/automation.schema.json) for editor hints. The Go validator also checks references, fields and limits.
 
-## Обзор
+## Overview
 
-В `config/home.json` остаётся массив карточек. Дополнительные массивы можно разместить в `config/rooms/*.json`. ID должны быть уникальны во всех файлах. Пример дополнительных полей карточки термостата
+Keep the main card array in `config/home.json`. Additional arrays can go in `config/rooms/*.json`. IDs must be unique across all files. This kitchen thermostat card illustrates optional settings.
 
 ```json
-{"ID":"kitchen","Name":"Кухня","Sensor":"kitchen","Icon":"cup","Room":"Кухня","Order":4,"FreshMinutes":45,"RatedWatts":900,"AlertMin":14,"AlertMax":28}
+{"ID":"kitchen","Name":"Kitchen","Sensor":"kitchen","Icon":"cup","Room":"Kitchen","Order":4,"FreshMinutes":45,"RatedWatts":900,"AlertMin":14,"AlertMax":28}
 ```
 
-- Room добавляет фильтр комнаты. Меньший Order располагается раньше. При равенстве сохраняется порядок в файлах.
-- FreshMinutes задаёт допустимый возраст показаний, по умолчанию 30 минут. AlertMin и AlertMax используются для оповещений. RatedWatts служит для оценки расхода при отсутствии измерений мощности.
-- Конфиги проверяются раз в минуту. Некорректный набор карточек отклоняется целиком. Исправная версия карточек остаётся в памяти до перезапуска. Удалите ссылки из правил перед удалением карточки. YAML каждого правила по-прежнему проверяется независимо, исправная версия сохраняется в SQLite.
-- Графики на карточках показывают сутки. Стрелка показывает изменение за час, если есть близкое измерение. Клик по карточке открывает график. «Нагрев» использует сигнал running_state. Зелёный фон показывает режим питания.
-- Переключатель ◐ меняет тему. «Система» открывает настенный режим, «Обзор» возвращает обычный экран. Для установки через меню браузера используйте HTTPS или localhost. Без связи PWA показывает страницу переподключения. Данные устройств и команды не кэшируются.
+- `Room` adds a room filter. Lower `Order` values come first. Ties preserve file order.
+- `FreshMinutes` sets the maximum reading age and defaults to 30 minutes. `AlertMin` and `AlertMax` set alert thresholds. `RatedWatts` estimates consumption when power readings are missing.
+- LightHA checks configuration every minute. It rejects an invalid card set as a whole and keeps the last working set in memory until restart. Remove rule references before deleting a card. Each rule’s YAML is validated independently and its last valid version is stored in SQLite.
+- Card charts cover 24 hours. An arrow shows the hourly change when a reading near the comparison time is available. Select a card to open its chart. **Heating** uses the thermostat’s `running_state`. Green indicates power.
+- Use **◐** to change the theme. Open **Wall mode** from **System** and select **Overview** to return. Use HTTPS or localhost to install LightHA from the browser menu. When offline, the PWA shows a reconnect page. It never caches device data or commands.
 
-## График
+## Charts
 
-Слои добавляют уставки и сравнение с предыдущим периодом пунктиром, отдельные оси мощности и влажности ниже основного графика и маркеры журнала команд и связи. Нажмите на маркер для просмотра события. Для сравнения двух значений переместите курсор к первой точке, нажмите «Две точки», повторите для второй. Масштаб сбрасывается двойным кликом. Выбор датчиков, наборы и тема хранятся в браузере. Экспорт CSV ограничен видимым периодом и выбранными температурами. Время в CSV дано в UTC. График и календарные кнопки используют время браузера. Автоматизации и тарифы используют HOME_TZ.
+**Layers** adds dashed setpoints and previous-period comparisons, separate power and humidity plots below the main chart, and command and connection markers. Select a marker to inspect the event. To compare two readings, move the cursor to the first point, select **Compare**, then repeat at the second point. Double-click to reset zoom.
 
-## Бойлер и ручное управление
+The browser remembers selected sensors, saved sets and theme. CSV exports cover only the visible interval and selected temperatures. CSV timestamps use UTC. Charts and calendar controls use browser time. Automations and tariffs use `HOME_TZ`.
 
-Кнопка «Нагреть сейчас» включает реле. Порог отключения встроенного термостата не изменяется. Цель в LightHA применяется при расчёте старта. Кнопки на 30, 60 и 90 минут сохраняют время отключения в SQLite перед включением. Таймер относится к ручному управлению и требует ALLOW_CONTROL=1. Он работает независимо от симуляции правил. После штатного перезапуска просроченный таймер пытается отключить реле, повтор при отсутствии подтверждения выполняется через минуту. До восстановления связи выключение не гарантировано. При смене привязки устройства сначала отмените таймер.
+## Boiler and manual control
 
-Пауза по устройству блокирует обычные автоматические команды на выбранное время, до следующего расписания, до завтра или до отмены. Прямые команды и явные защитные отключения доступны. Снять паузу и таймер можно в меню устройства. Бойлер не выключается самой отменой таймера. Ручное переключение через LightHA отменяет сегодняшний отложенный план. Внешние изменения состояния записываются без попытки определить, кто переключил реле.
+**Heat now** switches on the relay. The boiler’s built-in thermostat keeps its own cut-off temperature. LightHA uses its target to calculate when to start heating.
 
-## Правила
+The 30-, 60- and 90-minute buttons save the shutoff deadline to SQLite before switching on. Timers require `ALLOW_CONTROL=1` and operate independently of automation dry runs. After a normal restart, an overdue timer attempts to switch off the relay and retries after a minute if confirmation is missing. **Shutoff cannot be guaranteed until connectivity returns.** Cancel the timer before remapping a device.
 
-Дополнительные поля опциональны. Пример проверки по состоянию
+A device pause blocks regular automation commands for a chosen duration, until the next schedule, until tomorrow or until cancelled. Direct commands and explicit protective shutoffs remain available. Clear the pause and timer from the device menu. Cancelling a timer leaves the relay in its current state. Manually switching power through LightHA cancels today’s pending heating plan. LightHA logs external state changes without attributing them to a particular person or system.
+
+## Rules
+
+This state rule illustrates optional scheduling, limits and grouped actions.
 
 ```yaml
-name: Контроль температуры и влажности
+name: Temperature and humidity check
 type: state
 dry_run: true
 check_interval: 5m
@@ -63,30 +67,41 @@ additional:
   - {device: living1, power: true}
 ```
 
-- Дни от 1 (понедельник) до 7. Окно включает начало, конец исключён. Для перехода через полночь используйте отдельные правила. Пропущенные события schedule не воспроизводятся после окончания минуты. Расчёт heat_by_time выполняется в пределах окна до ready_at.
-- Условия объединяются через И. any выбирает ИЛИ для всего списка. Гистерезис повышает порог сброса для state. При нижнем пороге 5 и гистерезисе 1 возврат к 6 сбрасывает условие.
-- protective разрешён для одного действия выключения. Оно имеет приоритет перед обычными правилами и игнорирует ручную паузу устройства. Задайте его явно для нужного правила. Пауза самого правила и выключение переключателем остаются в силе.
-- В одном такте сначала рассматриваются защитные правила, потом больший priority, затем имя файла. В интерфейсе предупреждение о потенциальном конфликте сравнивает противоположные расписания с одинаковым временем. Команды группы исполняются по порядку. Ошибка останавливает цепочку, ранее выполненные команды сохраняются. cooldown и daily_limit учитывают попытки запуска, включая симуляцию. Допускаются до двух повторов при ошибке публикации или отсутствии связи. Отсутствие подтверждения не вызывает повторную отправку правила.
-- «Проверить · YAML» показывает действующую конфигурацию и пробное решение на текущих показаниях. Для schedule проверка имитирует наступление времени. Журнал и состояние устройств не меняются. Фильтры применяются к загруженным страницам. Нажатие на время записи открывает соседний участок графика. Пауза и пропуск доступны в карточке. Пропуск относится к следующему запросу команды.
-- Историческая проверка воспроизводит условия по записанным состояниям за полные дни с текущей конфигурацией. По умолчанию 7 дней. Через GET /api/replay?id=boiler-check.yaml&days=30 доступны до 90 дней, максимум 650 тысяч шагов. Для расписаний шаг в минуту, для state используется check_interval. Результат не моделирует последствия отправленных команд, внешнее управление, межправильные конфликты и отказы сети. Сигнал реле до обновления доступен лишь для устройств с историей включений реле.
+- Days run from 1 (Monday) to 7 (Sunday). Windows include the start and exclude the end. Use separate rules across midnight. Missed `schedule` events expire at the end of their minute. `heat_by_time` calculates within the active window before `ready_at`.
+- All conditions must match by default. Set `any: true` to accept any condition in the list. Hysteresis raises the reset threshold for a `state` rule. With `below: 5` and `hysteresis: 1`, returning to 6 resets the condition.
+- Set `protective: true` explicitly for a single switch-off action. It takes precedence over regular rules and bypasses a manual device pause. Pausing or disabling the rule itself still stops it.
+- Within one evaluation cycle, protective rules run first, followed by higher `priority` and then filename order. The UI flags opposing scheduled actions at the same time. Grouped commands run in order. An error stops the sequence and leaves completed actions in place.
+- `cooldown` and `daily_limit` count attempted runs, including simulations. Up to two retries are available for publication failures or loss of connectivity. A missing confirmation alone does not trigger a retry.
+- **Preview · YAML** shows the effective configuration and a decision based on current readings. For `schedule`, it simulates the scheduled time. Preview leaves the journal and devices unchanged. Journal filters apply to loaded pages. Select an entry’s timestamp to open the surrounding chart interval. Pause or skip a run from the rule card. Skip applies to the next command request.
+- Historical replay evaluates the current configuration against recorded states for complete days. The default is seven days. `GET /api/replay?id=boiler-check.yaml&days=30` supports up to 90 days and 650,000 steps. Schedules use one-minute steps. State rules use `check_interval`. Replay excludes command effects, external control, rule conflicts and network failures. Relay state from before the upgrade is available only for devices with recorded relay transitions.
 
-## Модель и энергия
+## Heating model and energy
 
-В heat_by_time поле `learn: true` включает расчёт по медиане последних 20 подходящих циклов за 30 дней. Нужны минимум три законченных цикла с нагревом от 3 °C без заметных падений температуры и больших пробелов. Иначе используется minutes_per_degree из YAML. Если в десятиградусном диапазоне есть хотя бы три пригодных цикла с приростом от 2 °C, этот диапазон получает свою медиану. Длительности по диапазонам суммируются. Оценка возможного опоздания в меню бойлера сравнивает выбранный коэффициент с моделью на исторических температурах в момент расчёта. Изменения расхода воды и температуры после изменения расписания предсказать точно нельзя.
+For `heat_by_time`, `learn: true` uses the median heating rate from the last 20 eligible cycles within 30 days. It needs at least three completed cycles with a rise of at least 3 °C and no substantial temperature drops or long gaps. Otherwise LightHA uses `minutes_per_degree` from YAML.
 
-«Энергия» интегрирует мощность по времени, удерживая значение до следующего измерения максимум 30 минут. Покрытие показывает полноту наблюдений. Если показаний мощности за интервал нет, используется RatedWatts и длительность активности. При отсутствии обоих источников карточка отмечает, что мощность не задана. Короткие догревы оцениваются по приросту температуры менее двух градусов. Суммы за неполные периоды являются оценками. Произвольный период берётся с графика, максимум 93 дня.
+Each 10 °C band gets its own median if it has at least three eligible cycles with a rise of at least 2 °C. LightHA adds the durations across bands. The boiler menu estimates the risk of missing the target by comparing the chosen rate with the model at historical calculation-time temperatures. Changes in water use and temperature after a schedule change remain uncertain.
 
-Для тарифов задайте DAY_RATE и NIGHT_RATE в рублях за кВт·ч, NIGHT_START и NIGHT_END в целых часах (по умолчанию с 23 до 7). При отсутствии NIGHT_RATE используется дневной тариф. Для данных старше трёх месяцев точность ограничена агрегатами.
+**Energy** integrates power over time, holding each reading until the next one for up to 30 minutes. Coverage shows how much of the interval has observations. With no power readings in the interval, LightHA uses `RatedWatts` and active duration. If both sources are missing, the card flags the missing power rating. Temperature rises below 2 °C count as short reheats. Totals for partial periods are estimates. Select a custom interval of up to 93 days on the chart.
 
-## Диагностика, резервирование и доступ
+Set `DAY_RATE` and `NIGHT_RATE` in roubles per kWh. Set `NIGHT_START` and `NIGHT_END` in whole hours, defaulting to 23 and 7. The day rate applies when `NIGHT_RATE` is absent. Aggregation limits precision for data older than three months.
 
-«Устройства» использует справочник Zigbee2MQTT. Значения батареи и LQI записываются при изменении. В интерфейсе доступны последние простые поля MQTT, свойства, статистика и доступность. «Система» показывает размеры баз и WAL, свободное место, память Go, счётчики и до 1000 последних событий. Журнал команд хранится три месяца. Задайте BUILD_VERSION и BUILD_COMMIT для подписи сборки. Образ без метаданных использует dev. Экспорт диагностики исключает MQTT-пакеты и реквизиты подключения, но содержит названия и идентификаторы устройств.
+## Diagnostics
 
-AUTO_BACKUP=1 включает ежедневный снимок обеих открытых баз в /data/backups/ГГГГ-ММ-ДД. Хранятся последние семь суток. Снимки проверяются через integrity_check и получают файл complete. Проверка действующих баз quick_check выполняется раз в день. Копии находятся в том же томе. Храните независимые копии отдельно, включая конфиги. Для восстановления остановите приложение, сохраните исходный том, скопируйте файлы из проверенного снимка в чистый том с доступом для UID 10001, восстановите соответствующие конфиги и проверьте запуск с ALLOW_CONTROL=0. Перед разрешением команд проверьте состояние таймеров.
+**Devices** uses the Zigbee2MQTT inventory. Battery and LQI values are stored when they change. The UI shows recent scalar MQTT fields, properties, statistics and availability.
 
-По умолчанию авторизация выключена. При WEB_PASSWORD_FILE используется HTTP Basic с пользователем home. Для доступа за пределами доверенной сети используйте HTTPS. CONTROL_CIDRS ограничивает POST-запросы по сетям через запятую. Учитывается адрес непосредственного соединения, в том числе адрес прокси. Заголовки X-Forwarded-For не используются. Проверка Origin и X-LightHA сохраняется. Лимит команд — 12 попыток на устройство за 10 секунд. Права MQTT ограничьте чтением дерева Zigbee2MQTT и публикацией в /set разрешённых устройств.
+**System** shows database and WAL sizes, free space, Go memory, counters and up to 1,000 recent events. The command log covers three months. Set `BUILD_VERSION` and `BUILD_COMMIT` to identify a build. Images without metadata use `dev`. Diagnostic exports omit MQTT packets and connection credentials but include device names and IDs.
 
-Секреты можно подключить отдельным локальным файлом Compose. Пример подключения пароля брокера
+## Backups and recovery
+
+`AUTO_BACKUP=1` takes a daily snapshot of both open databases in `/data/backups/YYYY-MM-DD` and retains seven days. Snapshots pass `integrity_check` before receiving a `complete` marker. Live databases run `quick_check` daily. Snapshots share the data volume. Keep independent copies elsewhere, including configuration files.
+
+To restore a backup, stop the app and preserve the original volume. Copy the files from a verified snapshot into a clean volume accessible to UID 10001. Restore the matching configuration and test startup with `ALLOW_CONTROL=0`. Check pending timers before allowing commands.
+
+## Access and secrets
+
+Authentication is off by default. `WEB_PASSWORD_FILE` enables HTTP Basic authentication with username `home`. Use HTTPS for access beyond the trusted network. `CONTROL_CIDRS` restricts POST requests to a comma-separated list of networks. LightHA uses the direct peer address, which may be the proxy address. It ignores `X-Forwarded-For`. `Origin` and `X-LightHA` checks still apply. The limit is 12 command attempts per device in 10 seconds. Restrict MQTT access to reading the Zigbee2MQTT tree and publishing to the required device topics. See [availability and refresh](README.md#availability-and-refresh) for state queries.
+
+Mount secrets with a separate local Compose file. This example supplies the broker password.
 
 ```yaml
 services:
@@ -99,4 +114,10 @@ secrets:
     file: ./private/mqtt_password
 ```
 
-Аналогично подключаются WEB_PASSWORD_FILE и TELEGRAM_TOKEN_FILE. Для Telegram дополнительно нужны TELEGRAM_ENABLED=1 и TELEGRAM_CHAT. Демостенд не отправляет сообщения. По умолчанию отправка выключена. Включение передаёт названия устройств и описание неполадки в указанный чат. SUMMARY_AT задаёт время сводки в формате ЧЧ:ММ. MAX_HEAT_MIN задаёт порог долгого нагрева, по умолчанию 240 минут. Проверка раз в минуту отслеживает неисправности, восстановление, низкий заряд, пороги температуры и связь. Повторяющиеся неизменные предупреждения подавляются до перезапуска. При недоступности самой LightHA или интернета доставка не гарантируется.
+Use the same pattern for `WEB_PASSWORD_FILE` and `TELEGRAM_TOKEN_FILE`.
+
+## Notifications
+
+Telegram also requires `TELEGRAM_ENABLED=1` and `TELEGRAM_CHAT`. Delivery is disabled by default and the demo sends no messages. Enabling delivery shares device names and incident descriptions with the selected chat.
+
+Set `SUMMARY_AT` in HH:MM format for the summary time. `MAX_HEAT_MIN` sets the prolonged heating threshold and defaults to 240 minutes. A check runs every minute for faults, recovery, low batteries, temperature thresholds and connectivity. Unchanged warnings are suppressed until restart. Delivery depends on LightHA and internet connectivity.

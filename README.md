@@ -2,7 +2,7 @@
 
 LightHA is a local dashboard for Zigbee2MQTT. It can share a broker with Home Assistant. The Go service stores readings in SQLite and embeds the responsive web UI with `go:embed`. The browser uses plain JavaScript, CSS, SVG and Server-Sent Events. Docker with Compose is enough to build the app. The final image uses `FROM scratch` and runs a static binary as UID 10001.
 
-[Controls, analytics, alerts and settings](FEATURES.md) · [Roadmap](ROADMAP.md) · [Heating and thermostat setup](CLIMATE.md) (in Russian)
+[Controls, analytics, alerts and settings](FEATURES.md) · [Roadmap](ROADMAP.md) · [Heating and thermostat setup](CLIMATE.md) · [Requirements](REQUIREMENTS.md)
 
 ## Try the demo
 
@@ -43,8 +43,8 @@ docker compose logs --tail 50 app
 curl -fsS http://127.0.0.1:8080/api/state
 ```
 
-5. Check the nine cards, separate bedroom air and floor readings, both humidity readings and the current and target temperatures of all six thermostats. Check the boiler relay separately from the tank sensor. Compare state transitions with Home Assistant. Restart the app after editing `home.json`.
-6. For phone access, set `BIND_ADDRESS` to the server address on a trusted LAN. Defaults are `127.0.0.1` and `PORT=8080`. **There is no authentication.** Anyone with network access can read data and issue commands when controls are enabled. Keep the port off the public internet.
+5. Check the nine cards, separate bedroom air and floor readings, both humidity readings and the current and target temperatures of all six thermostats. Check the boiler relay separately from the tank sensor. Compare state transitions with Home Assistant. LightHA checks `home.json` for changes every minute.
+6. For phone access, set `BIND_ADDRESS` to the server address on a trusted LAN. Defaults are `127.0.0.1` and `PORT=8080`. **Authentication is off by default.** Anyone with network access can read data and issue commands when controls are enabled. Keep the port off the public internet. See [access and secrets](FEATURES.md#access-and-secrets) for password and network restrictions.
 7. Once the owner has approved the mappings and reviewed existing Home Assistant automations, grant publish access to the specific `<base>/<friendly_name>/set` topics. Set `ALLOW_CONTROL=1` and run `docker compose up -d --wait`. Test one device at a time and restore the original setpoint. To return to read-only mode, set `ALLOW_CONTROL=0` and run the same command. Automations are disabled by default.
 
 ### Cards
@@ -94,14 +94,14 @@ With `ALLOW_CONTROL=1`, LightHA requests fresh state on startup, after MQTT or Z
 
 The demo includes an **Automations** tab. New rules start disabled. Turning off a rule cancels its pending start and leaves device power unchanged. Enabling a rule inside its execution window can send a command immediately. Multiple independent rules can target one device.
 
-See [boiler protection, outdoor gates and the T3 follower](CLIMATE.md) for dry-run installation and [MOES clocks and weekly schedules](CLIMATE.md#часы-и-недельная-программа-moes-zht-nv) for schedule uploads, manual mode and recovery. Both guides are in Russian.
+See [boiler protection, outdoor gates and the T3 follower](CLIMATE.md) for dry-run installation and [MOES clocks and weekly schedules](CLIMATE.md#moes-zht-nv-clock-and-weekly-schedule) for schedule uploads, manual mode and recovery.
 
 ### Enable at home
 
 1. Create `config/automations` and copy selected files from [examples/automations](examples/automations). Git ignores the home directory for rules. The demo reads the examples directly.
 2. Set `AUTOMATIONS=1`, an IANA time zone in `HOME_TZ` and `AUTOMATION_DRY_RUN=1`. Home defaults are a hidden tab, UTC and dry run. The demo uses Europe/Moscow. Apply container settings with `docker compose up -d --wait`. YAML edits load automatically within a minute.
 3. Map the boiler card’s `Sensor` to the tank sensor and `Control` to the switch. The switch topic should report numeric watts in `power`. Override the property with `WattProperty` in home.json. Verify units, reporting frequency and actual zero readings after heating stops. Check the card and the `boiler:power_w` history series.
-4. Enable one rule at a time and inspect the log. Dry runs leave device state unchanged and suppress automation commands. SQLite preserves enabled flags across mode changes. Events simulated for the current minute or day are not repeated when switching to live operation. Live automation requires `ALLOW_CONTROL=1`, `AUTOMATION_DRY_RUN=0` and no `dry_run: true` in the rule. Manual controls depend separately on `ALLOW_CONTROL`. Anyone with access to the service can toggle rules.
+4. Enable one rule at a time and inspect the log. Dry runs leave device state unchanged and suppress automation commands. SQLite preserves enabled flags across mode changes. Events simulated for the current minute or day are not repeated when switching to live operation. Live automation requires `ALLOW_CONTROL=1`, `AUTOMATION_DRY_RUN=0` and no `dry_run: true` in the rule. Manual controls depend separately on `ALLOW_CONTROL`. By default, anyone with access to the service can toggle rules.
 5. Coordinate disabling conflicting Home Assistant rules and check the boiler’s built-in limits. A zero-power rule cannot limit temperature or runtime. Loss of power, MQTT or telemetry can prevent shutoff. The evening rule uses 50 °C to calculate a start time and leaves the hardware setpoint unchanged.
 
 ### Rule files

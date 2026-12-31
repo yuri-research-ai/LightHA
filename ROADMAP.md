@@ -1,17 +1,17 @@
-# LightHA
+# LightHA roadmap
 
-Полный объём работ и проверок для локальной установки
+Use this checklist to plan and verify a local installation.
 
-1. Обзор и карточки. Обновление, тренд, диапазон за сутки, графики, состояние нагревателя, группировка, PWA, планшет и темы.
-2. Бойлер. Циклы, скорость остывания, прогноз, таймеры, пропуск, временная цель, коэффициенты из истории.
-3. Графики. Периоды, сравнение, уставки, влажность, мощность, маркеры, курсор, наборы, CSV.
-4. Автоматизации. Журнал, статистика, проверка и пауза, расписания и ограничения, конфликты, группы действий.
-5. Ручное управление. Приостановка обычных правил и журнал источников команд.
-6. Энергия. Расход и стоимость по тарифам, длительность и оценки.
-7. Оповещения. Проблемы, восстановление и сводка.
-8. Zigbee. Инвентарь, качество связи, батареи и доступность.
-9. Надёжность. Проверка данных, команд, SQLite, конфигов, резервных копий.
-10. Симулятор. Воспроизведение истории и расчёт нагрева.
-11. Система. Метрики и диагностика.
-12. Конфиги. Обновление, проверка, схема и экспорт.
-13. Доступ. Локальный режим, ограничения управления и секреты.
+1. **Dashboard** — live updates, trends, daily ranges, charts, heating status, room groups, PWA support, tablet layout and themes.
+2. **Boiler** — heating cycles, cooling rate, forecasts, timers, skipped runs, temporary targets and heating rates derived from history.
+3. **Charts** — time ranges, comparisons, setpoints, humidity, power, event markers, cursor, saved sensor sets and CSV export.
+4. **Automations** — journal, statistics, previews, pauses, schedules, limits, conflicts and grouped actions.
+5. **Manual control** — pause regular rules and log command sources.
+6. **Energy** — consumption, tariff-based costs, runtime and estimates.
+7. **Alerts** — incidents, recovery and summaries.
+8. **Zigbee** — device inventory, link quality, batteries and availability.
+9. **Reliability** — verify data, commands, SQLite databases, configuration and backups.
+10. **Simulation** — replay recorded states and model heating.
+11. **System** — metrics and diagnostics.
+12. **Configuration** — reload, validation, schema and export.
+13. **Access** — local operation, control restrictions and secret management.

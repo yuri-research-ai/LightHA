@@ -1,44 +1,44 @@
-# Отопление и ведомый термостат
+# Heating controls and the follower thermostat
 
-В [каталоге примеров](examples/automations) у всех шести новых файлов явно задано `dry_run: true`. Каждый файл включается отдельно. При симуляции состояние устройств не меняется.
+All six [example rules](examples/automations) below specify `dry_run: true`. Enable them individually to inspect decisions without changing device state.
 
-| Файл | Решение |
+| Rule | Behaviour |
 | --- | --- |
-| [water-heater-cutout.yaml](examples/automations/water-heater-cutout.yaml) | При температуре бака **≥ 50 °C** и включённом реле выключает бойлер. `protective: true` даёт приоритет перед другими правилами и позволяет отключение во время ручного управления. В симуляции команда не отправляется. |
-| [outdoor-gate-living1.yaml](examples/automations/outdoor-gate-living1.yaml) и аналогичные файлы для bedroom, bathroom, kitchen | Каждую минуту сравнивает уличную и текущую комнатную температуры. На улице холоднее — включить. Теплее или поровну — выключить. При потере любого показания обе ветки ждут, другие правила зоны могут работать. |
-| [t3-mirror.yaml](examples/automations/t3-mirror.yaml) | Сравнивает фактический нагрев living2 и living3 раз в минуту. Управляет только living3, в том числе в ручном режиме. |
+| [water-heater-cutout.yaml](examples/automations/water-heater-cutout.yaml) | Switches the boiler off if the tank temperature is **at least 50 °C** and the relay is on. `protective: true` gives the rule priority over regular rules and allows shutoff during manual control. Dry runs suppress the command. |
+| [outdoor-gate-living1.yaml](examples/automations/outdoor-gate-living1.yaml) and the corresponding bedroom, bathroom and kitchen rules | Compares outdoor and current room temperatures every minute. Switches on when it is colder outside and off when it is equally warm or warmer outside. If either reading is missing, both branches wait and other rules for the zone can still run. |
+| [t3-mirror.yaml](examples/automations/t3-mirror.yaml) | Compares actual heating on living2 and living3 every minute. Controls only living3, even in manual mode. |
 
-## Ведомый термостат гостиной
+## Living room follower thermostat
 
-`action.follow_heating: true` в правиле `reassert` использует `running_state`. Включённый термостат может находиться в ожидании. Явное выключение питания также означает отсутствие нагрева.
+Set `action.follow_heating: true` in a `reassert` rule to make living3 (T3) follow living2 (T2). LightHA checks `running_state` because a powered thermostat can be idle. Explicit power-off also counts as idle.
 
-| T2 | T3 | Команда для T3 |
+| T2 | T3 | Command to T3 |
 | --- | --- | --- |
-| Греет | Не греет | Включить и установить максимум |
-| Не греет | Греет | Установить минимум и выключить |
-| Греет | Греет | Нет команды |
-| Не греет | Не греет | Нет команды |
+| Heating | Idle | Switch on and set the maximum temperature |
+| Idle | Heating | Set the minimum temperature and switch off |
+| Heating | Heating | None |
+| Idle | Idle | None |
 
-Границы берутся из диапазона уставки T3. Оба свойства передаются в одном сообщении, подтверждение требуется для обоих. Если расхождение сохраняется, LHA повторит попытку через минуту. Перед отправкой состояния проверяются повторно. При отсутствии актуальных данных решение откладывается. В рабочем режиме LHA запрашивает обновление показаний перед истечением срока свежести.
+LightHA uses T3’s own setpoint limits. It sends power and setpoint in one message and requires confirmation of both. If the mismatch persists, LightHA tries again after a minute. It rechecks both states before sending and defers the decision if either reading is stale or missing. In live operation, LightHA requests fresh readings before they expire.
 
-Для этого действия ручной режим на T3 разрешён. Приостановить автоматизацию можно в LHA. Пауза, отключение правила или потеря связи оставляют предыдущую уставку и питание T3 без изменений, в том числе после команды на максимум. Когда правило включено, сверка расписания T3 игнорирует расхождение текущей уставки с периодом. Проверка самой программы, часов и собственной калибровки T3 сохраняется. Симуляция ведомого не меняет работу действующего расписания.
+T3 follows T2 even in manual mode. To stop it, pause the rule in LightHA. **Pausing, disabling the rule or losing connectivity leaves T3 at its last power and setpoint settings, even after a command to use maximum temperature.** While the live follower rule is enabled, T3’s schedule check ignores differences between the current setpoint and the active period. It still checks the stored program, clock and T3’s own calibration. Simulating the follower leaves the active schedule unchanged.
 
-При обновлении действующей установки сначала обновите приложение. Замените содержимое `config/automations/t3-mirror.yaml` из нового примера, сохранив имя, чтобы исключить одновременную работу со старым зеркалом. Убедитесь, что после перечитывания в интерфейсе показаны «Сверка нагрева» и «Симуляция» без ошибок. Проверьте решения в журнале перед снятием `dry_run`. Старые YAML с копированием уставки остаются рабочими.
+For an existing installation, update the app first. Replace the contents of `config/automations/t3-mirror.yaml` with the new example, keeping the filename so the old mirror cannot run alongside it. After reload, check for **Compare heating** and **Simulation** with no errors. Review the journal before removing `dry_run`. Older YAML rules that copy setpoints remain supported.
 
-## Поля YAML
+## YAML fields
 
-- Для температуры выбирается один порог. `below` означает строго меньше, `above` — больше или равно, `sensor_below` — строго меньше текущего значения другой зоны. Для сравнения с датчиком нужны две разные зоны со свежими показаниями. Срок свежести задаётся через `FreshMinutes`, по умолчанию 30 минут.
-- `else_power` задаёт противоположное действие для ложного сравнения. Допустимо в `state` с единственным условием `sensor_below`. Когда реле уже в нужном состоянии, отправки нет. Правило повторно проверяет необходимость команды при смене ветки или переключении реле.
-- В `action` можно задать `power: true` или `power: false`, числовые `setpoint` и `local_temperature_calibration` в °C. Для копирования указывают ID в `master`, затем `copy_power: true` вместо фиксированного режима и значение `master` вместо числа в нужных полях. Калибровка копируется напрямую.
-- У `reassert` обязателен `check_interval` от 1s с шагом в секунду. Поддерживается режим `queued`, он же используется по умолчанию. При долгом подтверждении ждут до девяти следующих запусков. Переполнение видно в статусе. Перед следующим запуском значения считываются заново. Для более редкой записи можно указать, например, `1m`. При 1s получается до 86 400 проверок в сутки на одно правило.
-- Если хотя бы одно запрошенное поле мастера неизвестно, устарело или пришло только через retained, перезапись откладывается целиком. LightHA проверяет права записи и диапазоны Z2M. Для калибровки нужны `access` с правом записи, `value_min`, `value_max` и `value_step`. В один MQTT-топик `<base>/<получатель>/set` публикуется один JSON. Подтверждение ожидается по всем полям. Частичный ответ может означать, что устройство применило только часть команды.
-- `Control` у каждого термостата совпадает с его `Sensor`. Для `CanPower` нужно доступное для записи свойство режима. Автоопределение проверяет `system_mode` с heat/off, затем `state` с ON/OFF. Для других значений задайте `Power`, `On`, `Off` по реальным exposes. Копируется логический режим питания, не признак активного нагрева.
+- Choose one temperature threshold. `below` means strictly less than a fixed value, `above` means greater than or equal to it, and `sensor_below` means strictly less than the current reading in another zone. Comparing sensors requires two distinct zones with fresh readings. `FreshMinutes` defaults to 30 minutes.
+- `else_power` specifies the opposite action when the comparison is false. Use it in a `state` rule with a single `sensor_below` condition. LightHA skips commands when the relay is already in the desired state. It checks again when the comparison changes or the relay switches.
+- Set `power: true` or `power: false` in `action`. Both `setpoint` and `local_temperature_calibration` accept numbers in °C. To copy values, put the source ID in `master`, use `copy_power: true` for power and use the literal `master` in place of each number to copy. Calibration is copied directly.
+- `reassert` requires `check_interval` in whole seconds, starting at `1s`. The supported and default mode is `queued`. Up to nine runs can wait for a slow confirmation. The status shows queue overflow. Each run reads current values again. At `1s`, a rule can perform 86,400 checks per day. Use `1m` for less frequent writes.
+- LightHA defers the entire write if any requested master value is unknown, stale or available only from a retained message. It checks Zigbee2MQTT write access and ranges. Calibration requires writable `access`, `value_min`, `value_max` and `value_step`. One JSON message goes to `<base>/<recipient>/set`. LightHA waits for confirmation of all fields. A partial response may mean the device applied only part of the command.
+- Set each thermostat’s `Control` to its own `Sensor`. `CanPower` requires a writable mode property. Discovery checks `system_mode` with heat/off first, then `state` with ON/OFF. For other values, set `Power`, `On` and `Off` from the device’s actual exposes. `copy_power` copies the logical power mode. Use `follow_heating` to follow active heating.
 
-## Установка в /opt/lightha
+## Install in /opt/lightha
 
-Проверьте соответствие ID зонам и наличие резервной копии локального конфига. Для уже работающих автоматизаций сохраните их глобальный режим. В Compose должно быть включено `AUTOMATIONS=1`. При первом запуске используйте `AUTOMATION_DRY_RUN=1`.
+Verify the zone IDs and back up the local configuration. Preserve the global mode of any running automations. Set `AUTOMATIONS=1` in Compose. For a first installation, start with `AUTOMATION_DRY_RUN=1`.
 
-Из корня проекта с Node.js 18+ на хосте выполните следующие команды по порядку, останавливаясь при ошибке.
+Run these commands in order on the host with Node.js 18 or later. Stop if any command fails.
 
 ```sh
 cd /opt/lightha
@@ -50,36 +50,36 @@ docker compose up -d --wait
 node tools/climate-rules.mjs enable-dry 8080
 ```
 
-`prepare` рассчитан на обычный файл `config/home.json` с ID, Sensor и Control в регистре примера. Он заполняет только пустые Control шести термостатов из их Sensor и добавляет шесть файлов в `config/automations`. При отличающейся локальной версии YAML операция останавливается. У контейнера с UID 10001 должен быть доступ на чтение. При разнесении зон по `config/rooms` или отсутствии Node.js внесите те же изменения вручную.
+`prepare` expects a regular `config/home.json` file with `ID`, `Sensor` and `Control` capitalised as shown. It fills only empty `Control` fields on the six thermostats from their respective `Sensor` fields and adds six files to `config/automations`. It stops if an existing local YAML file differs. The container runs as UID 10001 and needs read access. If the zones are split across `config/rooms` or Node.js is unavailable, make the same changes manually.
 
-`enable-dry` обращается к 127.0.0.1 на указанном порту. Сначала он проверяет `Valid`, `Dry` и отсутствие ошибок всех шести правил. При включённой авторизации используйте переключатели вкладки **Автоматизации** и проверьте пометку **Симуляция**. Существующие правила сохраняют свои настройки.
+`enable-dry` connects to 127.0.0.1 on the specified port. It first checks that all six rules have `Valid` and `Dry` set and no errors. If authentication is enabled, use the switches on the **Automations** tab and verify the **Simulation** label. Existing rules keep their settings.
 
-После свежих сообщений MQTT проверьте `CanPower` по `/api/state`, затем показания, действия и причины в журнале. Для ведомого проверьте несколько последовательных записей. При переходе из симуляции проверьте реальные режимы устройств и исключите одновременное управление из HA. Программное отключение зависит от телеметрии, связи и работающего приложения. Штатная аппаратная защита бойлера должна оставаться включённой.
+After fresh MQTT reports arrive, check `CanPower` in `/api/state` and review readings, actions and reasons in the journal. Inspect several consecutive entries for the follower. Before leaving simulation, verify actual device modes and prevent concurrent control by Home Assistant. Software shutoff depends on telemetry, connectivity and a running application. Keep the boiler’s built-in hardware protection enabled.
 
-## Часы и недельная программа MOES ZHT-NV
+## MOES ZHT-NV clock and weekly schedule
 
-Автоматизация `type: thermostat` загружает программу в сам термостат. После загрузки устройство меняет уставку самостоятельно. На вкладке **Автоматизации** видны периоды, текущая и ожидаемая уставки, режим и причина решения. Изменения YAML подхватываются в течение минуты.
+A `type: thermostat` rule uploads a program to the thermostat. The device then changes its own setpoint. The **Automations** tab shows the periods, current and expected setpoints, mode and reason for each decision. YAML changes take effect within a minute.
 
-### Расписания по умолчанию
+### Default schedules
 
-| Зона | 06:00 | 10:00 | 17:00 | Вечер |
+| Zone | 06:00 | 10:00 | 17:00 | Evening |
 | --- | ---: | ---: | ---: | --- |
-| [Кухня](examples/automations/thermostat-kitchen.yaml) | 22 °C | 22 °C | 22 °C | 22:00 → 16 °C |
-| Гостиная [1](examples/automations/thermostat-living1.yaml), [2](examples/automations/thermostat-living2.yaml), [3](examples/automations/thermostat-living3.yaml) | 22 °C | 22 °C | 22 °C | 22:00 → 16 °C |
-| [Спальня](examples/automations/thermostat-bedroom.yaml) | 22 °C | 16 °C | 22 °C | 23:00 → 18 °C |
-| [Ванная](examples/automations/thermostat-bathroom.yaml) | 23 °C | 16 °C | 23 °C | 23:00 → 18 °C |
+| [Kitchen](examples/automations/thermostat-kitchen.yaml) | 22 °C | 22 °C | 22 °C | 22:00 → 16 °C |
+| Living room [1](examples/automations/thermostat-living1.yaml), [2](examples/automations/thermostat-living2.yaml), [3](examples/automations/thermostat-living3.yaml) | 22 °C | 22 °C | 22 °C | 22:00 → 16 °C |
+| [Bedroom](examples/automations/thermostat-bedroom.yaml) | 22 °C | 16 °C | 22 °C | 23:00 → 18 °C |
+| [Bathroom](examples/automations/thermostat-bathroom.yaml) | 23 °C | 16 °C | 23 °C | 23:00 → 18 °C |
 
-Для каждой зоны есть свой файл. Все дни используют одну программу через YAML-якорь `&daily`. Для отдельной программы выходного дня замените `*daily` в `saturday` или `sunday` списком четырёх периодов с возрастающим временем. Ночью до первого периода действует последняя температура предыдущего дня. У кухни и гостиной два дневных периода повторяют 22 °C, чтобы заполнить четыре слота устройства.
+Each zone has its own file. All days share a program through the YAML anchor `&daily`. To customise a weekend day, replace `*daily` under `saturday` or `sunday` with four periods in ascending time order. The previous day’s final temperature applies until the first period starts. The kitchen and living room repeat 22 °C in two daytime slots to fill all four device slots.
 
-### Поправка температуры
+### Temperature offset
 
-Для всех шести термостатов в примерах задано `local_temperature_calibration: -4` на одном уровне с `weekly`. Для уже установленных расписаний добавьте это поле в соответствующие файлы `config/automations/thermostat-*.yaml`. Флаг `dry_run: true` позволяет проверить результат без записи. Существующие локальные YAML автоматически не заменяются.
+All six examples set `local_temperature_calibration: -4` at the same level as `weekly`. For existing schedules, add that field to the appropriate `config/automations/thermostat-*.yaml` files. Use `dry_run: true` to preview the result. LightHA leaves existing local YAML files intact.
 
-Поправка задаётся в °C как абсолютное значение калибровки устройства. Значения уставок в расписании сохраняются. Явный ноль сбрасывает поправку, отсутствие поля оставляет калибровку под управлением устройства или других правил. Расхождение с заданной поправкой вызывает повторную отправку программы и калибровки. Перед записью проверяются автоматический режим, права, диапазон и шаг. Если профиль не допускает заданную поправку, LHA указывает причину в журнале. Успех требует подтверждения обоих полей от Z2M. Ограничение повторной записи и защита ручного режима действуют также для поправки.
+The offset sets the absolute device calibration in °C. Scheduled setpoints stay unchanged. Zero resets the offset. Omitting the field leaves calibration to the device or other rules. A mismatch triggers another upload of the program and calibration. Before writing, LightHA checks automatic mode, permissions, range and step. If the profile rejects the offset, the journal explains why. Success requires Zigbee2MQTT confirmation of both fields. The same retry limit and manual mode protection apply to calibration.
 
-### Подключение
+### Install the schedules
 
-На хосте проверьте `HOME_TZ`, соответствие ID термостатам и модель в `bridge/devices`. Сохраните локальный конфиг. Выполните в /opt/lightha с Node.js 18+ и включённым `AUTOMATIONS=1`.
+On the host, verify `HOME_TZ`, thermostat IDs and the model in `bridge/devices`. Back up the local configuration. Run these commands in `/opt/lightha` with Node.js 18 or later and `AUTOMATIONS=1`.
 
 ```sh
 git pull --ff-only
@@ -90,12 +90,16 @@ docker compose up -d --wait
 node tools/climate-rules.mjs enable-dry 8080 --schedules
 ```
 
-Флаг `--schedules` выбирает только шесть файлов `thermostat-*.yaml`. Существующие отличающиеся файлы не перезаписываются. Без Node.js скопируйте эти файлы из `examples/automations` в `config/automations` и включите их на вкладке автоматизаций. При защите веб-интерфейса паролем включите правила через браузер. Сначала все шесть работают в `dry_run: true`. Для реальной записи проверьте профиль и часовой пояс, затем снимите симуляцию у одного правила, убедившись, что глобальные параметры разрешают управление. Сверьте часы и программу на дисплее до перевода остальных устройств.
+`--schedules` selects only the six `thermostat-*.yaml` files. The installer preserves existing files that differ. Without Node.js, copy these files from `examples/automations` to `config/automations` and enable them on the **Automations** tab. Use the browser to enable rules if the UI is password-protected.
 
-### Проверка и восстановление
+All six start with `dry_run: true`. Before writing, verify the device profile and time zone. Check that the global settings allow control, then disable simulation for one rule. Confirm the clock and program on the thermostat display before proceeding with the others.
 
-- По умолчанию сверка идёт каждые 5 минут. Допустимый `check_interval` от 1 минуты до 1 часа. При первой доступной проверке каждого календарного дня по `HOME_TZ` отправляется время. Дата сохраняется в SQLite. Удалите блок `weekly`, чтобы оставить только часы.
-- Программа записывается только при свежем автоматическом режиме. В `manual` и `hold`, при ручной паузе управления зоной или неизвестном режиме разрешена только суточная отправка времени. Пауза самого правила останавливает обе операции. LHA не переключает режим принудительно. Отдельное действие `follow_heating` может менять питание и уставку T3 в ручном режиме.
-- При первой загрузке, отличии программы или расхождении уставки с активным периодом отправляются и время, и полная программа. Сравнение уставки выполняется при включённом питании спустя 3 минуты от начала периода. После попытки загрузки следующая коррекция возможна через час. Запись не включает питание. Отсутствие нагрева само по себе не означает сбой расписания.
-- У [ZHT-002](https://www.zigbee2mqtt.io/devices/ZHT-002.html) используются `schedule_mode: auto/manual` и `programming_mode`, у [BHT-002](https://www.zigbee2mqtt.io/devices/BHT-002.html) — `preset: program/hold` и `program`. Для моделей ZHT-NV проверяется наличие свойств ZHT-002. Если профиль не распознан, команд нет. Время передаётся через [команду Z2M](https://github.com/Koenkk/zigbee-herdsman-converters/blob/master/src/converters/toZigbee.ts) в формате [Tuya mcuSyncTime](https://github.com/Koenkk/zigbee-herdsman-converters/blob/master/src/lib/tuya.ts). Отсчёт по умолчанию с 2000 года у ZHT и с 1970 у BHT. Если в Z2M выбран другой отсчёт, задайте в правиле соответствующий `time_start: "1970"` или `time_start: "2000"`.
-- Журнал отличает отправку времени в MQTT от получения совпадающей программы через Z2M. Для времени обратного чтения нет. Оранжевый цвет сохраняется после сообщения о нагреве термостата или положительной мощности бойлера до остановки нагрева, выключения, потери связи или явного сброса показаний. Устройства могут сообщать только об изменениях. Если устройство замолчало без события offline, индикатор отражает последнее известное состояние. При наличии сохранённого MQTT-снимка после подключения подпись «Нагрев · кэш» показывает последнее состояние до получения живого отчёта. Порог `FreshMinutes` продолжает действовать для автоматизаций. Зелёный показывает включённое питание без подтверждённого нагрева.
+### Verification and recovery
+
+- Checks run every five minutes by default. `check_interval` accepts one minute to one hour. The first available check each calendar day in `HOME_TZ` sends the time. SQLite stores the date. Remove `weekly` to sync only the clock.
+- Writing the program requires a fresh report of automatic mode. In `manual` or `hold`, when manual control pauses the zone, or when the mode is unknown, only daily time sync is allowed. Pausing the rule stops both operations. The schedule rule never forces a mode change. The separate `follow_heating` action can change T3 power and setpoint in manual mode.
+- LightHA sends the time and full program on first upload, a program mismatch or a setpoint mismatch with the active period. It checks the setpoint when power is on and at least three minutes have passed since the period began. After an upload attempt, the next correction must wait an hour. Uploading leaves power unchanged. An idle heater alone does not indicate a schedule fault.
+- [ZHT-002](https://www.zigbee2mqtt.io/devices/ZHT-002.html) uses `schedule_mode: auto/manual` and `programming_mode`. [BHT-002](https://www.zigbee2mqtt.io/devices/BHT-002.html) uses `preset: program/hold` and `program`. LightHA checks ZHT-NV devices for ZHT-002 properties. Unrecognised profiles receive no commands.
+- A [Zigbee2MQTT command](https://github.com/Koenkk/zigbee-herdsman-converters/blob/master/src/converters/toZigbee.ts) sends time in [Tuya mcuSyncTime](https://github.com/Koenkk/zigbee-herdsman-converters/blob/master/src/lib/tuya.ts) format. The default epoch is 2000 for ZHT and 1970 for BHT. If Zigbee2MQTT uses another epoch, match it with `time_start: "1970"` or `time_start: "2000"` in the rule.
+- The journal distinguishes sending the time over MQTT from receiving a matching program through Zigbee2MQTT. Clock readback is unavailable.
+- Orange indicates reported thermostat heating or positive boiler power. It persists until heating stops, power turns off, connectivity is lost or readings are explicitly reset. Some devices report only changes. If a device falls silent without an offline event, the indicator shows its last known state. After reconnecting, **Heating · cached** shows the retained MQTT state until a live report arrives. `FreshMinutes` still applies to automations. Green indicates power without confirmed heating.
