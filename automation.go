@@ -19,6 +19,7 @@ import (
 
 // Runtime state and the last usable definition are committed together.
 type savedRule struct {
+	Solar                                             solarState
 	ClockDay                                          string
 	ProgramAttempt                                    int64
 	Installed                                         programData
@@ -60,15 +61,17 @@ type rule struct {
 	nextCheck time.Time
 }
 type engine struct {
-	workers sync.WaitGroup
-	mu      sync.Mutex
-	app     *app
-	dir     string
-	loc     *time.Location
-	dry     bool
-	rules   map[string]*rule
-	names   map[string]string
-	problem string
+	sun      sunDay
+	sunRetry time.Time
+	workers  sync.WaitGroup
+	mu       sync.Mutex
+	app      *app
+	dir      string
+	loc      *time.Location
+	dry      bool
+	rules    map[string]*rule
+	names    map[string]string
+	problem  string
 }
 
 func newEngine(a *app, dir, timezone string, dry bool) (*engine, error) {
@@ -193,6 +196,10 @@ func (e *engine) reload() {
 			continue
 		}
 		next := rule{cfg: cfg, Runs: r.Runs, olderAt: r.olderAt, pending: r.pending, savedRule: savedRule{Loaded: time.Now().UnixMilli(), Pause: r.Pause, LastFire: r.LastFire, LastSuccess: r.LastSuccess, Count: r.Count, CountDay: r.CountDay, Source: string(data), Enabled: r.Enabled, RunSeq: r.RunSeq, Done: r.Done, LastCheck: r.LastCheck, LastResult: r.LastResult}}
+		if cfg.Type == "solar_guard" && r.cfg.Type == cfg.Type && cfg.DryRun == r.cfg.DryRun {
+			next.Solar = r.Solar
+			next.Simulated = r.Simulated
+		}
 		if err = e.save(id, &next); err != nil {
 			r.problem = err.Error()
 			continue
@@ -288,6 +295,7 @@ func (e *engine) manual(device string, now time.Time) {
 }
 
 type ruleView struct {
+	SolarGuard                                bool
 	Revision                                  string
 	Thermostat                                bool
 	Heating                                   bool
@@ -383,9 +391,13 @@ func (e *engine) list() map[string]any {
 			if r.TargetUntil > now.UnixMilli() {
 				v.Action += " (до завтра)"
 			}
+			v.SolarGuard = r.cfg.Type == "solar_guard"
 			v.Thermostat = r.cfg.Type == "thermostat"
 			v.Heating = r.cfg.Type == "heat_by_time"
 			v.Device = r.cfg.destination()
+			if v.SolarGuard {
+				v.Device = r.cfg.Sensor
+			}
 			v.Loaded = r.Loaded
 			hash := fnv.New32a()
 			hash.Write([]byte(r.Source))
@@ -665,6 +677,13 @@ func (e *engine) tick(ctx context.Context, now time.Time) {
 				continue
 			}
 			r.nextCheck = now.Add(*interval)
+			if r.cfg.Type == "solar_guard" {
+				day := e.daylight(now)
+				r.nextCheck = day.next(now, *interval)
+				if !day.daytime(now) && !r.Solar.Active && len(r.Solar.Restore) == 0 {
+					continue
+				}
+			}
 			if r.cfg.Type == "reassert" {
 				r.nextCheck = r.nextCheck.Truncate(time.Second)
 			}
@@ -704,6 +723,9 @@ func (e *engine) dispatch(ctx context.Context, id string, r *rule, now time.Time
 	}
 	e.app.mu.Unlock()
 	if !online {
+		if r.cfg.Type == "solar_guard" {
+			r.nextCheck = now.Add(time.Minute)
+		}
 		r.status = "Нет связи с MQTT"
 		return
 	}
@@ -716,7 +738,20 @@ func (e *engine) dispatch(ctx context.Context, id string, r *rule, now time.Time
 	}
 	next.cfg = e.effectiveConfig(r.cfg)
 	next.cfg.Minutes = e.heatRate(r, now, cards)
-	fire, changed := next.decide(now, cards)
+	var fire, changed bool
+	if next.cfg.Type == "solar_guard" {
+		fire, changed = e.solarCheck(&next, now, cards)
+		if fire && next.Skip {
+			next.Skip = false
+			next.Solar = r.Solar
+			next.LastResult.Outcome = "Не сработала"
+			next.LastResult.Reason = "Пропуск по запросу"
+			next.nextCheck = now.Add(*next.cfg.CheckInterval)
+			fire = false
+		}
+	} else {
+		fire, changed = next.decide(now, cards)
+	}
 	if fire && next.request.maintenance != nil && hold.Until > now.UnixMilli() && next.request.maintenance.program != nil && next.ClockDay != now.Format(time.DateOnly) {
 		next.request.maintenance.program = nil
 		next.request.maintenance.offset = nil
@@ -726,7 +761,10 @@ func (e *engine) dispatch(ctx context.Context, id string, r *rule, now time.Time
 	dry := e.dry || next.cfg.DryRun
 	action := next.request.description()
 	if fire {
-		why := next.block(now, hold, claimed, cards)
+		why := e.solarBlock(now, next.cfg, next.request)
+		if why == "" && next.cfg.Type != "solar_guard" {
+			why = next.block(now, hold, claimed, cards)
+		}
 		if why != "" {
 			next.LastResult.Outcome = "Не сработала"
 			next.LastResult.Reason = why
@@ -755,7 +793,7 @@ func (e *engine) dispatch(ctx context.Context, id string, r *rule, now time.Time
 					next.maintenanceDone(now)
 				}
 			}
-			if !dry {
+			if !dry && next.cfg.Type != "solar_guard" {
 				for _, d := range next.cfg.actions() {
 					claimed[d.Device] = id
 				}
@@ -797,7 +835,7 @@ func (e *engine) dispatch(ctx context.Context, id string, r *rule, now time.Time
 		e.app.audit(now.UnixMilli(), r.cfg.destination(), id, r.LastResult.Outcome+" · "+r.LastResult.Reason, true)
 	}
 	if fire && !dry {
-		if r.cfg.Type == "reassert" || r.cfg.Type == "thermostat" {
+		if r.cfg.Type == "solar_guard" || r.cfg.Type == "reassert" || r.cfg.Type == "thermostat" {
 			r.inFlight = true
 			e.workers.Add(1)
 			go e.runQueued(ctx, id, r, *r)
@@ -842,6 +880,7 @@ func (e *engine) run(ctx context.Context) {
 		case <-files.C:
 			e.reload()
 		case <-clock.C:
+			e.refreshSun(ctx, time.Now())
 			e.tick(ctx, time.Now())
 		}
 	}

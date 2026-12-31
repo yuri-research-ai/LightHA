@@ -41,6 +41,16 @@ const exampleNames={
  "Защита бойлера при": "Boiler cutout at",
 }
 const labels={
+ "Пропущен закат":"Missed sunset",
+ "Повтор возврата в Auto":"Retry restoring Auto",
+ "Лимасол":"Limassol",
+ "от восхода до заката":"sunrise to sunset",
+ "Отключить нагрев":"Switch off heating",
+ "Вернуть полы в Auto":"Restore floors to Auto",
+ "Нагрев уже отключён":"Heating already off",
+ "Нет измерения час назад":"No reading near one hour ago",
+ "Ошибка чтения истории":"History unavailable",
+ "Вне светового дня":"Outside daylight hours",
  "дней": "days",
  "мин": "min",
  "Нет связи с": "Disconnected from",

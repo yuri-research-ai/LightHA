@@ -24,6 +24,8 @@ type ruleAction struct {
 	Calibration   *climateValue `yaml:"local_temperature_calibration"`
 }
 type ruleConfig struct {
+	Floors                 []string
+	RateAbove              *float64 `yaml:"rate_above"`
 	following              bool
 	Offset                 *float64 `yaml:"local_temperature_calibration"`
 	Weekly                 *weeklyProgram
@@ -85,6 +87,12 @@ func clockOK(v string) bool {
 func (r ruleConfig) validate(devices map[string]string) error {
 	if r.Priority < 0 || r.Retries < 0 || r.Retries > 2 || r.Timeout < 0 || r.Timeout > 30*time.Second || r.Timeout > 0 && r.Timeout < time.Second || r.Cooldown < 0 || r.DailyLimit < 0 || len(r.Additional) > 5 {
 		return fmt.Errorf("неверные ограничения правила")
+	}
+	if r.Type == "solar_guard" {
+		return r.validateSolar(devices)
+	}
+	if r.Floors != nil || r.RateAbove != nil {
+		return fmt.Errorf("floors and rate_above require solar_guard")
 	}
 	if r.Type == "thermostat" {
 		if strings.TrimSpace(r.Name) == "" {
@@ -222,6 +230,9 @@ func powerWord(v bool) string {
 }
 func (r ruleConfig) describe(names map[string]string) (string, string) {
 	name := names[r.destination()]
+	if r.Type == "solar_guard" {
+		return fmt.Sprintf("Лимасол · от восхода до заката · каждые %d мин", int(r.CheckInterval.Minutes())), fmt.Sprintf("%s > %g °C/ч → Отключить нагрев · %s, %s · Вернуть полы в Auto", names[r.Sensor], *r.RateAbove, name, strings.Join(r.Floors, ", "))
+	}
 	if r.Type == "thermostat" {
 		return r.describeThermostat(name)
 	}

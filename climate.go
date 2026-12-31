@@ -131,6 +131,12 @@ func (cmd Command) current(cards []*Card, now int64) bool {
 }
 
 func (cmd Command) description() string {
+	if cmd.solar != nil {
+		return cmd.solar.description()
+	}
+	if cmd.auto {
+		return "Вернуть полы в Auto"
+	}
 	if m := cmd.maintenance; m != nil {
 		if m.program != nil {
 			if m.offset != nil {
@@ -171,6 +177,19 @@ func (c Card) fields(cmd Command) map[string]any {
 			return nil
 		}
 		return m.clock(now)
+	}
+	if cmd.guard {
+		if !c.CanPower || c.control == "" || c.offline || c.controlOffline {
+			return nil
+		}
+		if !cmd.auto {
+			return map[string]any{c.Power: c.Off}
+		}
+		if !c.thermo.compatible || !c.thermo.canAuto {
+			return nil
+		}
+		mode, value := c.thermo.autoMode()
+		return map[string]any{c.Power: c.On, mode: value}
 	}
 	if cmd.climate == nil {
 		key, v := c.command(cmd)
@@ -273,13 +292,28 @@ func (r *rule) resolveClimate(cards map[string]Card, at int64) (string, bool) {
 // Copy the published journal snapshot before changing the confirmation.
 func (e *engine) runQueued(ctx context.Context, id string, r *rule, snapshot rule) {
 	defer e.workers.Done()
-	code, msg := e.execute(ctx, id, snapshot.cfg, snapshot.request, snapshot.LastResult)
+	var code int
+	var msg string
+	var pending []string
+	if b := snapshot.request.solar; b != nil {
+		code, msg, pending = e.sendSolar(ctx, id, b, snapshot.LastResult)
+	} else {
+		code, msg = e.execute(ctx, id, snapshot.cfg, snapshot.request, snapshot.LastResult)
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.rules[id] != r || !r.inFlight || r.LastResult != snapshot.LastResult {
 		return
 	}
 	r.inFlight = false
+	if b := snapshot.request.solar; b != nil && b.auto {
+		r.Solar.Restore = pending
+		if r.Solar.Attempts >= 3 {
+			r.Solar.Restore = nil
+		} else if len(pending) > 0 {
+			r.nextCheck = time.UnixMilli(snapshot.LastCheck).In(e.loc).Add(time.Minute)
+		}
+	}
 	if code == 204 {
 		msg = snapshot.request.confirmation()
 		if snapshot.request.maintenance != nil {

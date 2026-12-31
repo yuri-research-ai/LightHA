@@ -144,7 +144,15 @@ func (c ruleConfig) describeThermostat(name string) (string, string) {
 	return when, text
 }
 
+func (s thermostatState) autoMode() (string, string) {
+	if s.bht {
+		return "preset", "program"
+	}
+	return "schedule_mode", "auto"
+}
+
 type thermostatState struct {
+	canAuto                   bool
 	compatible, writable, bht bool
 	mode                      string
 	modeAt, programAt         int64

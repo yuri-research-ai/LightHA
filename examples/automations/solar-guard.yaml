@@ -1,0 +1,8 @@
+name: Limassol solar guard
+type: solar_guard
+dry_run: true
+sensor: outside
+rate_above: 1.5
+check_interval: 15m
+device: boiler
+floors: [living1, living2, living3, kitchen, bedroom, bathroom]

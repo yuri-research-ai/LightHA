@@ -119,6 +119,9 @@ func (a *app) discover(devs []device) {
 		}
 		c.thermo.compatible = bht || zht
 		c.thermo.bht = bht
+		key, value := c.thermo.autoMode()
+		mode := f[key]
+		c.thermo.canAuto = mode.Access&2 != 0 && (len(mode.Values) == 0 || has(mode.Values, value))
 		c.thermo.writable = f[c.thermo.key()].Access&2 != 0
 		if cfg.Temperature == "" {
 			cfg.Temperature = "temperature"
@@ -500,7 +503,7 @@ func (a *app) ingest(topic string, payload []byte, retained bool, now int64) err
 				default:
 				}
 			}
-			for _, k := range []string{c.Power, c.Setpoint, calibrationKey} {
+			for _, k := range []string{c.Power, c.Setpoint, calibrationKey, "schedule_mode", "preset"} {
 				if v, ok := data[k]; ok {
 					select {
 					case ack <- fmt.Sprint(k, "=", v):
@@ -543,6 +546,8 @@ func (a *app) startMQTT() {
 }
 
 type Command struct {
+	solar       *solarBatch
+	auto, guard bool
 	maintenance *maintenance
 	climate     *climateUpdate
 	ID          string

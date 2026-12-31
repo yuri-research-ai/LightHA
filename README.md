@@ -96,6 +96,8 @@ The demo includes an **Automations** tab. New rules start disabled. Turning off 
 
 See [boiler protection, outdoor gates and the T3 follower](CLIMATE.md) for dry-run installation and [MOES clocks and weekly schedules](CLIMATE.md#moes-zht-nv-clock-and-weekly-schedule) for schedule uploads, manual mode and recovery.
 
+The optional [Limassol solar guard](CLIMATE.md#limassol-solar-guard) checks outdoor warming every 15 minutes during daylight. It can switch off all six floors and the boiler and return all floors to Auto when the rate drops or the sun sets.
+
 ### Enable at home
 
 1. Create `config/automations` and copy selected files from [examples/automations](examples/automations). Git ignores the home directory for rules. The demo reads the examples directly.

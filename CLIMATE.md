@@ -103,3 +103,38 @@ All six start with `dry_run: true`. Before writing, verify the device profile an
 - A [Zigbee2MQTT command](https://github.com/Koenkk/zigbee-herdsman-converters/blob/master/src/converters/toZigbee.ts) sends time in [Tuya mcuSyncTime](https://github.com/Koenkk/zigbee-herdsman-converters/blob/master/src/lib/tuya.ts) format. The default epoch is 2000 for ZHT and 1970 for BHT. If Zigbee2MQTT uses another epoch, match it with `time_start: "1970"` or `time_start: "2000"` in the rule.
 - The journal distinguishes sending the time over MQTT from receiving a matching program through Zigbee2MQTT. Clock readback is unavailable.
 - Orange indicates reported thermostat heating or positive boiler power. It persists until heating stops, power turns off, connectivity is lost or readings are explicitly reset. Some devices report only changes. If a device falls silent without an offline event, the indicator shows its last known state. After reconnecting, **Heating · cached** shows the retained MQTT state until a live report arrives. `FreshMinutes` still applies to automations. Green indicates power without confirmed heating.
+
+## Limassol solar guard
+
+The [solar guard](examples/automations/solar-guard.yaml) uses outdoor warming as a proxy for sunshine. It reads the local `outside` temperature sensor. It has no solar radiation input, so a warm front can also trigger it.
+
+| Observation | Action |
+| --- | --- |
+| Warming faster than 1.5 °C per hour in daylight | Switch off the six floors and boiler. While active, prevent other LightHA automations, including outdoor gates and the T3 follower, from turning them back on. |
+| Exactly 1.5 °C per hour | Keep the current guard state. |
+| Slower warming, steady temperature or cooling after a shutdown | Switch **all six floors** on in automatic schedule mode, including previously idle, manually controlled and powered-off thermostats. Leave the boiler off. |
+| Sunset while the guard is active | Perform the same release even without an outdoor reading. Stop rate checks until sunrise. |
+| Missing, stale or retained-only outdoor reading, or no suitable historical sample | Defer the comparison. A previously active guard stays in effect until a valid release or sunset. |
+
+The first daylight check runs at sunrise or when the rule starts during the day. The example repeats every 15 minutes. It compares the latest live reading with the nearest raw SQLite sample 45–75 minutes earlier. The rate is the temperature difference divided by the actual elapsed hours. Check the journal for both readings, the rate, the daylight window, its source and the command result. Select a journal timestamp to inspect the outdoor chart.
+
+The home profile requests sunrise and sunset for [Limassol city centre](https://www.geonames.org/146384/limassol.html) from [Sunrise-Sunset.org](https://sunrise-sunset.org/api/v1) over HTTPS. Only the public city coordinates and date are needed. The service receives no device data. LightHA caches the result in memory for the Cyprus calendar day, including during dry runs. The demo and offline fallback use a local [NOAA approximation](https://www.gml.noaa.gov/grad/solcalc/solareqns.PDF). LightHA retries failed lookups hourly. Daylight uses `Asia/Nicosia` with summer time. The journal and other rules use `HOME_TZ`.
+
+**The solar guard overrides manual thermostat modes and individual device pauses.** Pause the guard itself to suspend it. Pausing or disabling the rule leaves the devices in their current states. Direct manual commands and external controllers can still change devices between checks. After release, normal rules resume and may change the state again. The guard never sends a boiler-on command.
+
+LightHA stores the active guard and pending restores in SQLite. It catches up after a missed sunset when connectivity returns. Each floor must confirm both power and the schedule mode, `schedule_mode: auto` for ZHT or `preset: program` for BHT. Only failed restores retry, up to twice at one-minute intervals. Inspect failures in the journal and check the affected devices. A dry run cannot trigger a later live restore.
+
+### Install the guard
+
+This rule is separate from the six heating controls and six weekly schedules. In the project directory, update the application, verify the card IDs and copy the example without overwriting local edits.
+
+```sh
+git pull --ff-only
+docker compose build app
+mkdir -p config/automations
+cp -n examples/automations/solar-guard.yaml config/automations/
+docker compose run --rm --no-deps app check
+docker compose up -d --wait
+```
+
+Set `AUTOMATIONS=1` and check the home time zone. In **Automations**, enable **Limassol solar guard** with `dry_run: true`. Preview the decision and review daylight checks before switching to live operation. Verify that each thermostat supports writing both power and automatic mode and has the intended weekly program. Keep existing global settings for other rules. Live writes require `ALLOW_CONTROL=1`, `AUTOMATION_DRY_RUN=0` and `dry_run: false` in the local guard file.

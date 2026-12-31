@@ -60,6 +60,7 @@ async function refreshRules(){
    ${r.Error?`<p class="problem">${id} · ${escapeText(report(r.Error))}${r.Valid?`<br>${tr('Using the last valid version','Используется последняя рабочая версия')}.`:`<br>${tr('No valid version','Нет рабочей версии')}.`}</p>`:''}
    ${r.Valid?`<div class="when">${escapeText(report(r.Schedule))}${r.Dry?` · ${tr('Simulation','Симуляция')}`:''}</div>
    <p>${escapeText(report(r.Action))}</p>
+   ${r.SolarGuard?'<small>Sun data by <a href="https://sunrise-sunset.org/" target="_blank" rel="noopener noreferrer">Sunrise-Sunset.org</a></small>':''}
    ${!result||!r.Enabled||r.Planned>Date.now()||r.Status==='Нет связи с MQTT'? `<div class="rule-state">${escapeText(report(status))}</div>`:''}
    <dl class="checks">
     <div><dt>${tr('Last check','Последняя проверка')}</dt><dd class="last-check">${r.LastCheck?fmtTime(r.LastCheck):tr('Never','Ещё не было')}</dd></div>

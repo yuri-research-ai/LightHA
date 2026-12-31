@@ -86,6 +86,9 @@ func (e *engine) ordered() []string {
 	}
 	sort.Slice(ids, func(i, j int) bool {
 		a, b := e.rules[ids[i]].cfg, e.rules[ids[j]].cfg
+		if (a.Type == "solar_guard") != (b.Type == "solar_guard") {
+			return a.Type == "solar_guard"
+		}
 		if a.Protective != b.Protective {
 			return a.Protective
 		}
@@ -237,7 +240,7 @@ func (a *app) manage(w http.ResponseWriter, req *http.Request) {
 			e.mu.Lock()
 			var next time.Time
 			for _, r := range e.rules {
-				if r.cfg.destination() != in.ID || r.cfg.Type == "state" || r.cfg.Type == "thermostat" {
+				if r.cfg.destination() != in.ID || r.cfg.Type == "state" || r.cfg.Type == "solar_guard" || r.cfg.Type == "thermostat" {
 					continue
 				}
 				t := r.checkDue(now)
@@ -316,13 +319,22 @@ func (a *app) manage(w http.ResponseWriter, req *http.Request) {
 			next.cfg.Schedule = []struct{ Time string }{{now.Format("15:04")}}
 		}
 		next.cfg.Minutes = e.heatRate(&next, now, cards)
-		fire, _ := next.decide(now, cards)
+		var fire bool
+		if next.cfg.Type == "solar_guard" {
+			fire, _ = e.solarCheck(&next, now, cards)
+		} else {
+			fire, _ = next.decide(now, cards)
+		}
 		result := next.LastResult
 		if result == nil {
 			result = &checkResult{Outcome: "Ожидание", Reason: "Вне времени расчёта", Readings: []string{}}
 		}
 		if fire {
-			if why := next.block(now, hold, nil, cards); why != "" {
+			why := e.solarBlock(now, next.cfg, next.request)
+			if why == "" && next.cfg.Type != "solar_guard" {
+				why = next.block(now, hold, nil, cards)
+			}
+			if why != "" {
 				result.Reason = why
 			} else {
 				result.Outcome = "Будет выполнено · " + next.request.description()

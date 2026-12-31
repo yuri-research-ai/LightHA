@@ -93,6 +93,10 @@ func (a *app) replay(w http.ResponseWriter, req *http.Request) {
 	}
 	cfg := e.effectiveConfig(src.cfg)
 	e.mu.Unlock()
+	if cfg.Type == "solar_guard" {
+		http.Error(w, "solar_guard requires live daylight and device state", 400)
+		return
+	}
 	if cfg.Type == "thermostat" {
 		http.Error(w, "Для сверки расписания нужен текущий режим термостата", 400)
 		return

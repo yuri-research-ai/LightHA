@@ -5,7 +5,9 @@
   "additionalProperties": false,
   "properties": {
     "name": {"type":"string","minLength":1},
-    "type": {"enum":["schedule","state","heat_by_time","reassert","thermostat"]},
+    "type": {"enum":["schedule","state","heat_by_time","reassert","thermostat","solar_guard"]},
+    "floors": {"type":"array","uniqueItems":true,"minItems":1,"maxItems":6,"items":{"type":"string","minLength":1}},
+    "rate_above": {"type":"number","exclusiveMinimum":0,"description":"Outdoor warming threshold in degrees Celsius per hour"},
     "dry_run": {"type":"boolean"},
     "days": {"type":"array","items":{"type":"integer","minimum":1,"maximum":7}},
     "windows": {
@@ -177,6 +179,11 @@
   "required": ["name","type"],
   "oneOf": [
     {
+      "properties":{"type":{"const":"solar_guard"}},
+      "required":["device","sensor","floors","rate_above","check_interval"],
+      "propertyNames":{"enum":["name","type","dry_run","device","sensor","floors","rate_above","check_interval"]}
+    },
+    {
       "properties": {"type":{"const":"schedule"},"schedule":{"minItems":1}},
       "required": ["schedule","action"]
     },
@@ -215,6 +222,7 @@
     }
   ],
   "allOf": [
+    {"if":{"anyOf":[{"required":["floors"]},{"required":["rate_above"]}]},"then":{"properties":{"type":{"const":"solar_guard"}}}},
     {"if":{"required":["local_temperature_calibration"]},"then":{"required":["weekly"],"properties":{"type":{"const":"thermostat"}}}},
     {
       "if":{"required":["action"],"properties":{"action":{"required":["follow_heating"],"properties":{"follow_heating":{"const":true}}}}},
@@ -231,7 +239,7 @@
     {"if":{"required":["mode"]},"then":{"properties":{"type":{"const":"reassert"}}}},
     {
       "if": {"required":["check_interval"]},
-      "then": {"properties":{"type":{"enum":["state","reassert","thermostat"]}}}
+      "then": {"properties":{"type":{"enum":["state","reassert","thermostat","solar_guard"]}}}
     },
     {
       "if": {"required":["action"],"properties":{"action":{"required":["else_power"]}}},
