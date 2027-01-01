@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/binary"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -89,7 +90,17 @@ func (p weeklyProgram) current(now time.Time) (period, time.Time) {
 	return period{}, time.Time{}
 }
 func (c ruleConfig) validateThermostat(names map[string]string) error {
-	if names[c.Device] == "" || c.TimeStart != "" && c.TimeStart != "2000" && c.TimeStart != "1970" {
+	if (c.Device != "") == (c.Devices != nil) || c.Devices != nil && len(c.Devices) == 0 {
+		return fmt.Errorf("thermostat: specify device or a nonempty devices list")
+	}
+	seen := map[string]bool{}
+	for _, id := range c.thermostats() {
+		if names[id] == "" || seen[id] {
+			return fmt.Errorf("thermostat: unknown or duplicate zone %q", id)
+		}
+		seen[id] = true
+	}
+	if c.TimeStart != "" && c.TimeStart != "2000" && c.TimeStart != "1970" {
 		return fmt.Errorf("проверьте device и необязательный time_start (2000 или 1970)")
 	}
 	if c.CheckInterval == nil || *c.CheckInterval < time.Minute || *c.CheckInterval > time.Hour || *c.CheckInterval%time.Second != 0 {
@@ -194,11 +205,12 @@ func (s thermostatState) key() string {
 }
 
 type maintenance struct {
-	offset  *float64
-	bht     bool
-	epoch   string
-	zone    *time.Location
-	program *programData
+	clockSent bool
+	offset    *float64
+	bht       bool
+	epoch     string
+	zone      *time.Location
+	program   *programData
 }
 
 func (m maintenance) clock(now time.Time) map[string]any {
@@ -243,6 +255,9 @@ func (r *rule) thermostatCheck(now time.Time, cards map[string]Card) (bool, bool
 	c := cards[r.cfg.Device]
 	s := c.thermo
 	res := r.LastResult
+	if len(r.cfg.Devices) > 0 {
+		res.Readings = append([]string{r.cfg.Device}, res.Readings...)
+	}
 	r.request = Command{ID: c.ID, maintenance: &maintenance{epoch: r.cfg.TimeStart, zone: now.Location(), bht: s.bht}}
 	if r.request.maintenance.epoch == "" {
 		r.request.maintenance.epoch = "2000"
@@ -251,6 +266,10 @@ func (r *rule) thermostatCheck(now time.Time, cards map[string]Card) (bool, bool
 		}
 	}
 	if !s.compatible {
+		if c.model != "" {
+			res.Failed = true
+			res.Readings = append(res.Readings, c.model)
+		}
 		r.waiting("Нет совместимого профиля расписания ZHT-002 или BHT-002")
 		return false, false
 	}
@@ -258,7 +277,8 @@ func (r *rule) thermostatCheck(now time.Time, cards map[string]Card) (bool, bool
 		r.waiting("Нет свежего состояния термостата")
 		return false, false
 	}
-	due := r.ClockDay != now.Format(time.DateOnly)
+	progress := r.progress(r.cfg.Device)
+	due := progress.ClockDay != now.Format(time.DateOnly)
 	reason := "Суточная синхронизация уже выполнена"
 	if due {
 		reason = "Первый запуск за день"
@@ -309,7 +329,7 @@ func (r *rule) thermostatCheck(now time.Time, cards map[string]Card) (bool, bool
 			switch {
 			case offset != nil && known && *c.calibration != *offset:
 				mismatch = "Поправка отличается от заданной"
-			case offset != nil && !known && r.Installed != expected:
+			case offset != nil && !known && progress.Installed != expected:
 				mismatch = "Первичная загрузка расписания и поправки"
 			case s.program != nil && c.fresh(s.programAt, at) && *s.program != expected:
 				mismatch = "Программа устройства отличается"
@@ -317,7 +337,7 @@ func (r *rule) thermostatCheck(now time.Time, cards map[string]Card) (bool, bool
 				mismatch = "Уставка отличается от расписания"
 			case s.program == nil || !c.fresh(s.programAt, at):
 				reason = "Нет свежей программы устройства"
-				if r.Installed != expected {
+				if progress.Installed != expected {
 					mismatch = "Первичная загрузка расписания"
 				}
 			case !*c.Enabled:
@@ -333,7 +353,7 @@ func (r *rule) thermostatCheck(now time.Time, cards map[string]Card) (bool, bool
 			}
 			if mismatch != "" {
 				reason = mismatch
-				if r.ProgramAttempt == 0 || at-r.ProgramAttempt >= time.Hour.Milliseconds() {
+				if progress.ProgramAttempt == 0 || at-progress.ProgramAttempt >= time.Hour.Milliseconds() {
 					res.Reason = reason
 					r.request.maintenance.program = &expected
 					r.request.maintenance.offset = offset
@@ -351,11 +371,13 @@ func (r *rule) thermostatCheck(now time.Time, cards map[string]Card) (bool, bool
 	return false, false
 }
 
-func (r *rule) maintenanceDone(now time.Time) {
-	r.ClockDay = now.Format(time.DateOnly)
-	if p := r.request.maintenance.program; p != nil {
-		r.Installed = *p
+func (r *rule) maintenanceDone(zone string, now time.Time, program *programData) {
+	p := r.progress(zone)
+	p.ClockDay = now.Format(time.DateOnly)
+	if program != nil {
+		p.Installed = *program
 	}
+	r.setProgress(zone, p)
 }
 
 func (cmd Command) confirmation() string {
@@ -388,7 +410,7 @@ func (e *engine) effectiveConfig(cfg ruleConfig) ruleConfig {
 		return cfg
 	}
 	for _, r := range e.rules {
-		if !r.Enabled || r.cfg.Type != "thermostat" || r.cfg.Device != a.Device || r.cfg.Offset == nil || (r.cfg.DryRun && !cfg.DryRun && !e.dry) {
+		if !r.Enabled || r.cfg.Type != "thermostat" || !slices.Contains(r.cfg.thermostats(), a.Device) || r.cfg.Offset == nil || (r.cfg.DryRun && !cfg.DryRun && !e.dry) {
 			continue
 		}
 		action := *a
@@ -400,4 +422,98 @@ func (e *engine) effectiveConfig(cfg ruleConfig) ruleConfig {
 		break
 	}
 	return cfg
+}
+
+// A file owns its zones even while disabled. Never run two schedule writers
+// for the same zone. A rejected edit leaves the previous definition intact.
+func (c ruleConfig) thermostats() []string {
+	if c.Type != "thermostat" {
+		return nil
+	}
+	if c.Devices != nil {
+		return c.Devices
+	}
+	return []string{c.Device}
+}
+func (c ruleConfig) claimThermostats(file string, owners map[string]string) error {
+	for _, zone := range c.thermostats() {
+		if owner := owners[zone]; owner != "" && owner != file {
+			return fmt.Errorf("thermostat: %s already assigned to %s", zone, owner)
+		}
+	}
+	for zone, owner := range owners {
+		if owner == file {
+			delete(owners, zone)
+		}
+	}
+	for _, zone := range c.thermostats() {
+		owners[zone] = file
+	}
+	return nil
+}
+
+// Single-device files retain their original SQLite representation.
+type thermostatProgress struct {
+	LastFire       int64
+	Count          int
+	CountDay       string
+	ClockDay       string
+	ProgramAttempt int64
+	Installed      programData
+}
+
+func (r *rule) progress(id string) thermostatProgress {
+	if r.cfg.Devices != nil {
+		return r.Thermostats[id]
+	}
+	return thermostatProgress{ClockDay: r.ClockDay, ProgramAttempt: r.ProgramAttempt, Installed: r.Installed, LastFire: r.LastFire, CountDay: r.CountDay, Count: r.Count}
+}
+func (r *rule) setProgress(id string, p thermostatProgress) {
+	if r.cfg.Devices == nil {
+		r.ClockDay, r.ProgramAttempt, r.Installed = p.ClockDay, p.ProgramAttempt, p.Installed
+		r.LastFire, r.Count, r.CountDay = p.LastFire, p.Count, p.CountDay
+		return
+	}
+	if r.Thermostats == nil {
+		r.Thermostats = map[string]thermostatProgress{}
+	}
+	r.Thermostats[id] = p
+}
+func (r *rule) keepThermostats(old *rule) {
+	if r.cfg.Type != "thermostat" || old.cfg.Type != "thermostat" || r.cfg.DryRun != old.cfg.DryRun {
+		return
+	}
+	r.Simulated = old.Simulated
+	for _, zone := range r.cfg.thermostats() {
+		if slices.Contains(old.cfg.thermostats(), zone) {
+			p := old.progress(zone)
+			if !sameOffset(r.cfg.Offset, old.cfg.Offset) {
+				p.Installed = programData{}
+			}
+			r.setProgress(zone, p)
+		}
+	}
+}
+func sameOffset(a, b *float64) bool { return a == b || a != nil && b != nil && *a == *b }
+
+// Scope the existing decision and policy code to one zone, including its
+// manual override, follower mode and clock. Do not mutate the loaded YAML.
+func (e *engine) scopedRule(r *rule, zone string) rule {
+	next := *r
+	if r.cfg.Type == "thermostat" {
+		dry := e.dry || r.cfg.DryRun
+		if next.Simulated != dry {
+			next.ClockDay = ""
+			next.ProgramAttempt = 0
+			next.Installed = programData{}
+			next.Thermostats = nil
+			next.Simulated = dry
+		}
+		if r.cfg.Devices != nil {
+			next.Thermostats = maps.Clone(next.Thermostats)
+			next.cfg.Device = zone
+		}
+	}
+	next.cfg = e.effectiveConfig(next.cfg)
+	return next
 }

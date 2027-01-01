@@ -69,7 +69,39 @@ A `type: thermostat` rule uploads a program to the thermostat. The device then c
 | [Bedroom](examples/automations/thermostat-bedroom.yaml) | 22 °C | 16 °C | 22 °C | 23:00 → 18 °C |
 | [Bathroom](examples/automations/thermostat-bathroom.yaml) | 23 °C | 16 °C | 23 °C | 23:00 → 18 °C |
 
-Each zone has its own file. All days share a program through the YAML anchor `&daily`. To customise a weekend day, replace `*daily` under `saturday` or `sunday` with four periods in ascending time order. The previous day’s final temperature applies until the first period starts. The kitchen and living room repeat 22 °C in two daytime slots to fill all four device slots.
+The default examples use one file per zone. All days share a program through the YAML anchor `&daily`. To customise a weekend day, replace `*daily` under `saturday` or `sunday` with four periods in ascending time order. The previous day’s final temperature applies until the first period starts. The kitchen and living room repeat 22 °C in two daytime slots to fill all four device slots.
+
+### Share one schedule across thermostats
+
+Use [thermostat-multi.yaml](examples/thermostat-multi.yaml) for the living room 1 and kitchen thermostats. Both receive the same four daily slots and a −4 °C offset. The rule has one switch and one check interval. Keep the bedroom and bathroom in their own files so their different schedules stay intact.
+
+```yaml
+name: Living room 1 and kitchen — clock and schedule
+type: thermostat
+devices: [living1, kitchen]
+dry_run: true
+priority: 1
+check_interval: 5m
+local_temperature_calibration: -4
+weekly:
+  weekdays: &daily
+    - {time: "06:00", temperature: 22}
+    - {time: "10:00", temperature: 22}
+    - {time: "17:00", temperature: 22}
+    - {time: "22:00", temperature: 16}
+  saturday: *daily
+  sunday: *daily
+```
+
+Choose either a single `device` or a nonempty `devices` list of unique card IDs. Each zone can belong to just one thermostat rule, including disabled files. Other rule types can still use those zones. The offline configuration check validates IDs and ownership. Zigbee2MQTT discovery supplies the device profiles. An unsupported model gets a warning and receives no commands. Other zones continue independently.
+
+**Migrating from separate files.** Back up the configuration and journal first. Move the two old schedule files outside the watched directory and copy the shared example into `config/automations`. Keep unrelated rules in place. The example lives outside the demo directory to avoid duplicate ownership. The `--schedules` installer below is for the separate-file setup and would recreate the two originals. A new filename starts disabled with a new journal. Removing old files removes their saved state and journal entries.
+
+Use **Preview · YAML** to inspect each zone, then enable the rule in simulation. The journal includes the zone ID for every check. Selecting a timestamp opens that zone’s chart. Before enabling writes, check the zone mappings and all four temperatures for each device.
+
+Each zone tracks its daily clock sync, last program attempt, confirmed program, readings and manual override independently. An unavailable device or missing acknowledgement cannot hold up its peers. A matching program and offset need no upload unless the active setpoint needs repair. A program upload also sends the time. A successful clock publication still counts for the day if the subsequent program confirmation times out.
+
+Editing the shared schedule triggers a new comparison on every listed thermostat. Unchanged zones keep their own one-hour write limits across edits, reordering and restarts. A zone still within its limit applies the change at the next eligible check. The app validates slots against the zone’s configured temperature range and device capabilities. For example, a device advertising 0–50 °C with zone limits of 16–26 °C can accept the example above but cannot receive a 27 °C slot. LightHA leaves the requested slot unchanged and reports a range problem for that zone.
 
 ### Temperature offset
 

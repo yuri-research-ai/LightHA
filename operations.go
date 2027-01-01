@@ -189,8 +189,9 @@ func validateFiles() error {
 	if err != nil && os.Getenv("AUTOMATIONS") == "1" {
 		return err
 	}
+	owners := map[string]string{}
 	for _, f := range fs {
-		if !strings.HasSuffix(f.Name(), ".yaml") {
+		if strings.HasPrefix(f.Name(), ".") || !f.Type().IsRegular() || !strings.HasSuffix(f.Name(), ".yaml") {
 			continue
 		}
 		b, err := os.ReadFile(filepath.Join(dir, f.Name()))
@@ -200,7 +201,11 @@ func validateFiles() error {
 		if len(b) > 65536 {
 			return fmt.Errorf("%s > 64 KiB", f.Name())
 		}
-		if _, err = decodeConfig(string(b), names); err != nil {
+		cfg, err := decodeConfig(string(b), names)
+		if err == nil {
+			err = cfg.claimThermostats(f.Name(), owners)
+		}
+		if err != nil {
 			return fmt.Errorf("%s %w", f.Name(), err)
 		}
 	}

@@ -180,6 +180,7 @@ func (a *app) send(ctx context.Context, input Command) (int, string) {
 		return 502, "publish failed"
 	}
 	if m := input.maintenance; m != nil {
+		m.clockSent = true
 		if m.program == nil {
 			return 204, ""
 		}

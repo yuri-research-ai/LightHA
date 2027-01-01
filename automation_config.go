@@ -24,6 +24,7 @@ type ruleAction struct {
 	Calibration   *climateValue `yaml:"local_temperature_calibration"`
 }
 type ruleConfig struct {
+	Devices                []string
 	Floors                 []string
 	RateAbove              *float64 `yaml:"rate_above"`
 	following              bool
@@ -87,6 +88,9 @@ func clockOK(v string) bool {
 func (r ruleConfig) validate(devices map[string]string) error {
 	if r.Priority < 0 || r.Retries < 0 || r.Retries > 2 || r.Timeout < 0 || r.Timeout > 30*time.Second || r.Timeout > 0 && r.Timeout < time.Second || r.Cooldown < 0 || r.DailyLimit < 0 || len(r.Additional) > 5 {
 		return fmt.Errorf("неверные ограничения правила")
+	}
+	if r.Devices != nil && r.Type != "thermostat" {
+		return fmt.Errorf("devices only applies to thermostat")
 	}
 	if r.Type == "solar_guard" {
 		return r.validateSolar(devices)
@@ -234,7 +238,11 @@ func (r ruleConfig) describe(names map[string]string) (string, string) {
 		return fmt.Sprintf("Лимасол · от восхода до заката · каждые %d мин", int(r.CheckInterval.Minutes())), fmt.Sprintf("%s > %g °C/ч → Отключить нагрев · %s, %s · Вернуть полы в Auto", names[r.Sensor], *r.RateAbove, name, strings.Join(r.Floors, ", "))
 	}
 	if r.Type == "thermostat" {
-		return r.describeThermostat(name)
+		var zones []string
+		for _, id := range r.thermostats() {
+			zones = append(zones, names[id]+" ("+id+")")
+		}
+		return r.describeThermostat(strings.Join(zones, ", "))
 	}
 	if r.Type == "heat_by_time" {
 		action := fmt.Sprintf("%s · нагреть до %g °C к %s · %g мин/°C", name, r.Target, r.Ready, r.Minutes)

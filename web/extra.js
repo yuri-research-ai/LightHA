@@ -153,7 +153,7 @@ document.addEventListener('click',async ev=>{
  if(d.preview){
   const data=await manage(d.preview,'preview')
   const r=(await request('/api/automations')).Rules.find(x=>x.ID===d.preview)
-  popup(tr('Preview without sending','Проверка без отправки'),checkDetails(data.Result)+(r.Thermostat||r.SolarGuard?'':'<div class="tools"><button data-replay="'+esc(r.ID)+`">${tr('Replay last 7 days','На истории за 7 дней')}</button></div><div id="replayed"></div>`)+`<p class="meta">${tr('Active','Действующий')} YAML · `+stamp(r.Loaded)+' · '+esc(r.Revision)+'</p><pre>'+esc(data.YAML)+'</pre>')
+  popup(tr('Preview without sending','Проверка без отправки'),(data.Results||[data.Result]).map(checkDetails).join('<hr>')+(r.Thermostat||r.SolarGuard?'':'<div class="tools"><button data-replay="'+esc(r.ID)+`">${tr('Replay last 7 days','На истории за 7 дней')}</button></div><div id="replayed"></div>`)+`<p class="meta">${tr('Active','Действующий')} YAML · `+stamp(r.Loaded)+' · '+esc(r.Revision)+'</p><pre>'+esc(data.YAML)+'</pre>')
  }
  if(d.replay){
   b.disabled=true

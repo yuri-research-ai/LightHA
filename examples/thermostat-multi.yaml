@@ -1,0 +1,15 @@
+name: Living room 1 and kitchen — clock and schedule
+type: thermostat
+devices: [living1, kitchen]
+dry_run: true
+priority: 1
+check_interval: 5m
+local_temperature_calibration: -4
+weekly:
+  weekdays: &daily
+    - {time: "06:00", temperature: 22}
+    - {time: "10:00", temperature: 22}
+    - {time: "17:00", temperature: 22}
+    - {time: "22:00", temperature: 16}
+  saturday: *daily
+  sunday: *daily

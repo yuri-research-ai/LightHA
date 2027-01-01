@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"sort"
 	"strings"
@@ -129,10 +130,15 @@ func (r *rule) block(now time.Time, hold override, claimed map[string]string, ca
 	if hold.Until > now.UnixMilli() && !r.cfg.Protective && (r.request.maintenance == nil || r.request.maintenance.program != nil) {
 		return "Ручное управление"
 	}
-	if r.cfg.Cooldown > 0 && now.UnixMilli()-r.LastFire < r.cfg.Cooldown.Milliseconds() {
+	last, count, day := r.LastFire, r.Count, r.CountDay
+	if r.cfg.Devices != nil {
+		p := r.progress(r.cfg.Device)
+		last, count, day = p.LastFire, p.Count, p.CountDay
+	}
+	if r.cfg.Cooldown > 0 && now.UnixMilli()-last < r.cfg.Cooldown.Milliseconds() {
 		return "Минимальный интервал ещё не прошёл"
 	}
-	if r.cfg.DailyLimit > 0 && r.CountDay == now.Format(time.DateOnly) && r.Count >= r.cfg.DailyLimit {
+	if r.cfg.DailyLimit > 0 && day == now.Format(time.DateOnly) && count >= r.cfg.DailyLimit {
 		return "Достигнут дневной лимит"
 	}
 	for _, x := range r.cfg.actions() {
@@ -303,48 +309,23 @@ func (a *app) manage(w http.ResponseWriter, req *http.Request) {
 	next := *r
 	switch in.Op {
 	case "preview":
-		next.cfg = e.effectiveConfig(next.cfg)
 		a.mu.Lock()
 		cards := map[string]Card{}
 		for _, c := range a.cards {
 			cards[c.ID] = *c
 		}
-		hold := a.ops.overrides[r.cfg.destination()]
+		holds := maps.Clone(a.ops.overrides)
 		online := a.connected && a.bridge
 		a.mu.Unlock()
-		next.LastResult = nil
-		next.Done = ""
-		next.Planned = 0
-		if next.cfg.Type == "schedule" {
-			next.cfg.Schedule = []struct{ Time string }{{now.Format("15:04")}}
-		}
-		next.cfg.Minutes = e.heatRate(&next, now, cards)
-		var fire bool
-		if next.cfg.Type == "solar_guard" {
-			fire, _ = e.solarCheck(&next, now, cards)
+		if r.cfg.Devices != nil {
+			var results []*checkResult
+			for _, zone := range r.cfg.Devices {
+				results = append(results, e.preview(r, zone, now, cards, holds[zone], online))
+			}
+			reply(w, map[string]any{"Result": results[0], "Results": results, "YAML": r.Source})
 		} else {
-			fire, _ = next.decide(now, cards)
+			reply(w, map[string]any{"Result": e.preview(r, r.cfg.Device, now, cards, holds[r.cfg.destination()], online), "YAML": r.Source})
 		}
-		result := next.LastResult
-		if result == nil {
-			result = &checkResult{Outcome: "Ожидание", Reason: "Вне времени расчёта", Readings: []string{}}
-		}
-		if fire {
-			why := e.solarBlock(now, next.cfg, next.request)
-			if why == "" && next.cfg.Type != "solar_guard" {
-				why = next.block(now, hold, nil, cards)
-			}
-			if why != "" {
-				result.Reason = why
-			} else {
-				result.Outcome = "Будет выполнено · " + next.request.description()
-			}
-		}
-		if !online || !r.cfg.active(now) || r.Pause > now.UnixMilli() {
-			result.Outcome = "Недоступно"
-			result.Reason = "Пауза, нет связи или вне окна активности"
-		}
-		reply(w, map[string]any{"Result": result, "YAML": r.Source})
 		return
 	case "pause":
 		next.Pause = until
@@ -377,4 +358,41 @@ func (a *app) manage(w http.ResponseWriter, req *http.Request) {
 	*r = next
 	e.signal()
 	w.WriteHeader(204)
+}
+
+func (e *engine) preview(r *rule, zone string, now time.Time, cards map[string]Card, hold override, online bool) *checkResult {
+	next := e.scopedRule(r, zone)
+	next.LastResult = nil
+	next.Done = ""
+	next.Planned = 0
+	if next.cfg.Type == "schedule" {
+		next.cfg.Schedule = []struct{ Time string }{{now.Format("15:04")}}
+	}
+	next.cfg.Minutes = e.heatRate(&next, now, cards)
+	var fire bool
+	if next.cfg.Type == "solar_guard" {
+		fire, _ = e.solarCheck(&next, now, cards)
+	} else {
+		fire, _ = next.decide(now, cards)
+	}
+	result := next.LastResult
+	if result == nil {
+		result = &checkResult{Outcome: "Ожидание", Reason: "Вне времени расчёта", Readings: []string{}}
+	}
+	if fire {
+		why := e.solarBlock(now, next.cfg, next.request)
+		if why == "" && next.cfg.Type != "solar_guard" {
+			why = next.block(now, hold, nil, cards)
+		}
+		if why != "" {
+			result.Reason = why
+		} else {
+			result.Outcome = "Будет выполнено · " + next.request.description()
+		}
+	}
+	if !online || !r.cfg.active(now) || r.Pause > now.UnixMilli() {
+		result.Outcome = "Недоступно"
+		result.Reason = "Пауза, нет связи или вне окна активности"
+	}
+	return result
 }

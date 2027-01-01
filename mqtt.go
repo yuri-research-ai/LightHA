@@ -23,6 +23,7 @@ type Config struct {
 	Min, Max, Step                                                                                 float64
 }
 type Card struct {
+	model                   string
 	thermo                  thermostatState
 	targetAt, calibrationAt int64
 	calibration             *float64
@@ -112,6 +113,7 @@ func (a *app) discover(devs []device) {
 		}
 		c.calibrationFeature = f[calibrationKey]
 		model := ctrl.Definition.Model
+		c.model = model
 		bht := model == "BHT-002" && f["program"].Property != "" && f["preset"].Property != ""
 		zht := (model == "ZHT-002" || model == "ZHT-NV" || strings.HasPrefix(model, "ZHT-NV-")) && f["programming_mode"].Property != "" && f["schedule_mode"].Property != ""
 		if c.thermo.bht != bht || !c.thermo.compatible {
@@ -160,8 +162,13 @@ func (a *app) discover(devs []device) {
 				cfg.Step = sp.Step
 			}
 			if sp.Max > sp.Min {
-				cfg.Min = sp.Min
-				cfg.Max = sp.Max
+				// Keep configured zone bounds within the hardware range.
+				if cfg.Max <= cfg.Min {
+					cfg.Min, cfg.Max = sp.Min, sp.Max
+				} else {
+					cfg.Min = math.Max(cfg.Min, sp.Min)
+					cfg.Max = math.Min(cfg.Max, sp.Max)
+				}
 			}
 		}
 		c.Config = cfg

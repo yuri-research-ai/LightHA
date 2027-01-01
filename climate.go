@@ -302,10 +302,28 @@ func (e *engine) runQueued(ctx context.Context, id string, r *rule, snapshot rul
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.rules[id] != r || !r.inFlight || r.LastResult != snapshot.LastResult {
+	if e.rules[id] != r {
 		return
 	}
-	r.inFlight = false
+	zone := snapshot.request.ID
+	if snapshot.cfg.Devices != nil {
+		if r.syncing[zone] != snapshot.RunSeq {
+			return
+		}
+		delete(r.syncing, zone)
+	} else {
+		if !r.inFlight || r.LastResult != snapshot.LastResult {
+			return
+		}
+		r.inFlight = false
+	}
+	if m := snapshot.request.maintenance; m != nil && m.clockSent {
+		program := m.program
+		if code != 204 {
+			program = nil
+		}
+		r.maintenanceDone(zone, time.UnixMilli(snapshot.LastCheck).In(e.loc), program)
+	}
 	if b := snapshot.request.solar; b != nil && b.auto {
 		r.Solar.Restore = pending
 		if r.Solar.Attempts >= 3 {
@@ -316,16 +334,15 @@ func (e *engine) runQueued(ctx context.Context, id string, r *rule, snapshot rul
 	}
 	if code == 204 {
 		msg = snapshot.request.confirmation()
-		if snapshot.request.maintenance != nil {
-			r.maintenanceDone(time.UnixMilli(snapshot.LastCheck).In(e.loc))
-		}
-		r.LastSuccess = snapshot.LastCheck
+		r.LastSuccess = max(r.LastSuccess, snapshot.LastCheck)
 	}
 	res := *snapshot.LastResult
 	res.Outcome = snapshot.request.description() + " · " + commandMessage(msg)
 	res.Failed = code != 204
-	r.LastResult = &res
-	r.status = res.Outcome
+	if r.RunSeq == snapshot.RunSeq {
+		r.LastResult = &res
+		r.status = res.Outcome
+	}
 	run := snapshot.Runs[0]
 	run.Result = &res
 	run.Message = res.Outcome

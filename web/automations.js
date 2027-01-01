@@ -42,6 +42,7 @@ async function refreshRules(){
   $('#rule-list').innerHTML=Rules.map(r=>{
    const id=escapeText(r.ID),name=escapeText(displayName(r.Name)||r.ID)
    const last=r.Runs?.[0],result=r.LastResult
+   const checks=r.Thermostat?r.Runs?.filter(run=>run.At===r.LastCheck&&run.Result).reverse():null
    let page=journalPages.get(r.ID)
    if(page?.pinned)page.runs=page.runs.filter(run=>run.At>=JournalSince)
    if(!page?.pinned||!page.runs.length){
@@ -70,12 +71,12 @@ async function refreshRules(){
    <div class="tools"><button data-preview="${id}">${tr('Preview','Проверить')} · YAML</button><button data-manage="${id}" data-op="pause" data-min="${r.Pause>Date.now()?0:60}">${r.Pause>Date.now()?`${tr('Resume','Возобновить')} · `+fmtTime(r.Pause):tr('Pause 1 h','Пауза 1 ч')}</button><button data-manage="${id}" data-op="skip">${r.Skip?tr('Cancel skip','Отменить пропуск'):tr('Skip next run','Пропустить запуск')}</button></div>
    ${r.Conflict?'<p class="problem">'+escapeText(report(r.Conflict))+'</p>':''}`:''}
    ${result?`<section class="check-result" aria-label="${tr('Last check result','Результат последней проверки')}">
-    ${checkDetails(result)}
+    ${checks?.length?checks.map(run=>checkDetails(run.Result)).join('<hr>'):checkDetails(result)}
    </section>`:''}
    ${last&&(!result||last.At>r.LastCheck||last.Failed&&last.At!==r.LastCheck)?`<p class="${last.Failed?'failure':'last'}">${fmtTime(last.At)} · ${escapeText(report(last.Message))}</p>`:''}
    <details data-id="${id}" ${open.has(r.ID)?'open':''}><summary>${id} · ${tr('7-day log','Журнал за 7 дней')} (${runs.length}${page.more?'+':''})</summary>
    ${page.pinned?`<button class="journal-action" data-latest>${tr('Latest entries','К последним записям')}</button>`:''}
-   ${runs.map(run=>`<div class="rule-entry" data-jump="${run.At}" data-device="${escapeText(r.Device)}" title="${tr('Open in chart','Открыть на графике')}"><small><button>${fmtTime(run.At)}</button></small>
+   ${runs.map(run=>`<div class="rule-entry" data-jump="${run.At}" data-device="${escapeText(run.Device||r.Device)}" title="${tr('Open in chart','Открыть на графике')}"><small><button>${fmtTime(run.At)}</button></small>
     <div>${run.Result?checkDetails(run.Result):`<span class="${run.Failed?'failure':''}">${escapeText(report(run.Message))}</span>`}</div>
    </div>`).join('')}
    ${page.more?`<button class="journal-action" data-more ${page.loading?'disabled':''}>${page.loading?`${tr('Loading','Загрузка')}…`:tr('Load more','Показать ещё')}</button>`:''}

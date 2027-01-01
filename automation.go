@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"log"
+	"maps"
 	"math"
 	"net/http"
 	"os"
@@ -19,6 +20,7 @@ import (
 
 // Runtime state and the last usable definition are committed together.
 type savedRule struct {
+	Thermostats                                       map[string]thermostatProgress `json:",omitempty"`
 	Solar                                             solarState
 	ClockDay                                          string
 	ProgramAttempt                                    int64
@@ -41,6 +43,7 @@ type savedRule struct {
 	CountDay                                          string
 }
 type runEntry struct {
+	Device  string `json:",omitempty"`
 	Seq     int64
 	At      int64
 	Message string
@@ -48,6 +51,7 @@ type runEntry struct {
 	Result  *checkResult `json:",omitempty"`
 }
 type rule struct {
+	syncing  map[string]int64
 	inFlight bool
 	queued   int
 	request  Command
@@ -156,6 +160,8 @@ func (e *engine) reload() {
 		e.problem = err.Error()
 	}
 	seen := map[string]bool{}
+	owners := map[string]string{}
+	var ids []string
 	for _, f := range files {
 		id := f.Name()
 		if strings.HasPrefix(id, ".") || !strings.HasSuffix(id, ".yaml") || !f.Type().IsRegular() {
@@ -171,13 +177,24 @@ func (e *engine) reload() {
 			}
 			e.rules[id] = r
 		}
+		// Reserve all last-known-good definitions before considering edits.
+		if err := r.cfg.claimThermostats(id, owners); err != nil {
+			r.Source = ""
+			r.cfg = ruleConfig{}
+			r.Enabled = false
+			r.problem = err.Error()
+		}
+		ids = append(ids, id)
+	}
+	for _, id := range ids {
+		r := e.rules[id]
 		path := filepath.Join(e.dir, id)
-		info, err := f.Info()
+		info, err := os.Lstat(path)
 		if err != nil {
 			r.problem = err.Error()
 			continue
 		}
-		if info.Size() > 65536 {
+		if !info.Mode().IsRegular() || info.Size() > 65536 {
 			r.problem = "Файл больше 64 КиБ"
 			continue
 		}
@@ -191,16 +208,21 @@ func (e *engine) reload() {
 			continue
 		}
 		cfg, err := decodeConfig(string(data), e.names)
+		if err == nil {
+			err = cfg.claimThermostats(id, owners)
+		}
 		if err != nil {
 			r.problem = err.Error()
 			continue
 		}
 		next := rule{cfg: cfg, Runs: r.Runs, olderAt: r.olderAt, pending: r.pending, savedRule: savedRule{Loaded: time.Now().UnixMilli(), Pause: r.Pause, LastFire: r.LastFire, LastSuccess: r.LastSuccess, Count: r.Count, CountDay: r.CountDay, Source: string(data), Enabled: r.Enabled, RunSeq: r.RunSeq, Done: r.Done, LastCheck: r.LastCheck, LastResult: r.LastResult}}
+		next.keepThermostats(r)
 		if cfg.Type == "solar_guard" && r.cfg.Type == cfg.Type && cfg.DryRun == r.cfg.DryRun {
 			next.Solar = r.Solar
 			next.Simulated = r.Simulated
 		}
 		if err = e.save(id, &next); err != nil {
+			_ = r.cfg.claimThermostats(id, owners)
 			r.problem = err.Error()
 			continue
 		}
@@ -373,6 +395,16 @@ func (e *engine) list() map[string]any {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	now := time.Now().In(e.loc)
+	// Models are known only after Zigbee2MQTT discovery. Report invalid
+	// profiles independently while allowing compatible zones to run.
+	unsupported := map[string]string{}
+	e.app.mu.Lock()
+	for _, card := range e.app.cards {
+		if card.model != "" && !card.thermo.compatible {
+			unsupported[card.ID] = card.model
+		}
+	}
+	e.app.mu.Unlock()
 	rules := []ruleView{}
 	cut := now.Add(-journalRetention).UnixMilli()
 	for id, r := range e.rules {
@@ -409,6 +441,11 @@ func (e *engine) list() map[string]any {
 				v.Count = r.Count
 			}
 			v.Conflict = e.conflict(id, r)
+			for _, zone := range r.cfg.thermostats() {
+				if model := unsupported[zone]; model != "" {
+					v.Conflict += fmt.Sprintf("%s (%s) · Нет совместимого профиля расписания ZHT-002 или BHT-002. ", zone, model)
+				}
+			}
 			v.LastCheck = r.LastCheck
 			v.LastResult = r.LastResult
 			if due := r.checkDue(now); !due.IsZero() {
@@ -706,6 +743,10 @@ func (e *engine) tick(ctx context.Context, now time.Time) {
 func (e *engine) dispatch(ctx context.Context, id string, r *rule, now time.Time, claimed map[string]string) {
 	e.app.mu.Lock()
 	online := e.app.connected && e.app.bridge
+	var holds map[string]override
+	if r.cfg.Devices != nil {
+		holds = maps.Clone(e.app.ops.overrides)
+	}
 	hold := e.app.ops.overrides[r.cfg.destination()]
 	for _, act := range r.cfg.Additional {
 		if v := e.app.ops.overrides[act.Device]; v.Until > hold.Until {
@@ -729,14 +770,19 @@ func (e *engine) dispatch(ctx context.Context, id string, r *rule, now time.Time
 		r.status = "Нет связи с MQTT"
 		return
 	}
-	next := *r
-	if next.cfg.Type == "thermostat" && next.Simulated != (e.dry || next.cfg.DryRun) {
-		next.ClockDay = ""
-		next.Installed = programData{}
-		next.ProgramAttempt = 0
-		next.Simulated = e.dry || next.cfg.DryRun
+	if r.cfg.Devices != nil {
+		for _, zone := range r.cfg.Devices {
+			if r.syncing[zone] == 0 {
+				e.dispatchOne(ctx, id, r, now, claimed, cards, holds[zone], zone)
+			}
+		}
+		return
 	}
-	next.cfg = e.effectiveConfig(r.cfg)
+	e.dispatchOne(ctx, id, r, now, claimed, cards, hold, r.cfg.Device)
+}
+
+func (e *engine) dispatchOne(ctx context.Context, id string, r *rule, now time.Time, claimed map[string]string, cards map[string]Card, hold override, zone string) {
+	next := e.scopedRule(r, zone)
 	next.cfg.Minutes = e.heatRate(r, now, cards)
 	var fire, changed bool
 	if next.cfg.Type == "solar_guard" {
@@ -752,12 +798,15 @@ func (e *engine) dispatch(ctx context.Context, id string, r *rule, now time.Time
 	} else {
 		fire, changed = next.decide(now, cards)
 	}
-	if fire && next.request.maintenance != nil && hold.Until > now.UnixMilli() && next.request.maintenance.program != nil && next.ClockDay != now.Format(time.DateOnly) {
+	if fire && next.request.maintenance != nil && hold.Until > now.UnixMilli() && next.request.maintenance.program != nil && next.progress(zone).ClockDay != now.Format(time.DateOnly) {
 		next.request.maintenance.program = nil
 		next.request.maintenance.offset = nil
 		next.LastResult.Reason = "Суточная синхронизация · ручное управление, расписание не меняем"
 	}
 	next.cfg = r.cfg
+	if r.cfg.Devices != nil {
+		next.cfg.Device = zone
+	}
 	dry := e.dry || next.cfg.DryRun
 	action := next.request.description()
 	if fire {
@@ -786,11 +835,21 @@ func (e *engine) dispatch(ctx context.Context, id string, r *rule, now time.Time
 			}
 			next.Count++
 			if m := next.request.maintenance; m != nil {
-				if m.program != nil {
-					next.ProgramAttempt = now.UnixMilli()
+				p := next.progress(zone)
+				if next.cfg.Devices != nil {
+					p.LastFire = next.LastFire
+					if p.CountDay != next.CountDay {
+						p.CountDay = next.CountDay
+						p.Count = 0
+					}
+					p.Count++
 				}
+				if m.program != nil {
+					p.ProgramAttempt = now.UnixMilli()
+				}
+				next.setProgress(zone, p)
 				if dry {
-					next.maintenanceDone(now)
+					next.maintenanceDone(zone, now, m.program)
 				}
 			}
 			if !dry && next.cfg.Type != "solar_guard" {
@@ -809,14 +868,20 @@ func (e *engine) dispatch(ctx context.Context, id string, r *rule, now time.Time
 		}
 		next.status = next.LastResult.Outcome
 	}
+	scoped := next.cfg
+	next.cfg = r.cfg
 	checked := next.LastResult != r.LastResult
 	if checked {
 		res := next.LastResult
-		next.appendRun(runEntry{At: next.LastCheck, Message: res.Outcome, Failed: res.Failed, Result: res})
+		entry := runEntry{At: next.LastCheck, Message: res.Outcome, Failed: res.Failed, Result: res}
+		if scoped.Type == "thermostat" {
+			entry.Device = zone
+		}
+		next.appendRun(entry)
 	}
 	if !changed {
 		// Batch routine checks in memory, checkpointing the journal once per minute.
-		checkpoint := checked && next.LastCheck/60000 != r.LastCheck/60000
+		checkpoint := checked && (r.cfg.Devices != nil || next.LastCheck/60000 != r.LastCheck/60000)
 		*r = next
 		if checkpoint {
 			if err := e.save(id, r); err != nil {
@@ -832,13 +897,22 @@ func (e *engine) dispatch(ctx context.Context, id string, r *rule, now time.Time
 	}
 	*r = next
 	if fire && dry {
-		e.app.audit(now.UnixMilli(), r.cfg.destination(), id, r.LastResult.Outcome+" · "+r.LastResult.Reason, true)
+		e.app.audit(now.UnixMilli(), scoped.destination(), id, r.LastResult.Outcome+" · "+r.LastResult.Reason, true)
 	}
 	if fire && !dry {
 		if r.cfg.Type == "solar_guard" || r.cfg.Type == "reassert" || r.cfg.Type == "thermostat" {
-			r.inFlight = true
+			if r.cfg.Devices != nil {
+				if r.syncing == nil {
+					r.syncing = map[string]int64{}
+				}
+				r.syncing[zone] = r.RunSeq
+			} else {
+				r.inFlight = true
+			}
+			snapshot := *r
+			snapshot.cfg = scoped
 			e.workers.Add(1)
-			go e.runQueued(ctx, id, r, *r)
+			go e.runQueued(ctx, id, r, snapshot)
 			return
 		}
 		code, msg := e.execute(ctx, id, r.cfg, r.request, r.LastResult)

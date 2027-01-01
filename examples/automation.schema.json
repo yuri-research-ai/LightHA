@@ -41,6 +41,7 @@
     "any": {"type":"boolean"},
     "learn": {"type":"boolean"},
     "device": {"type":"string","minLength":1},
+    "devices": {"type":"array","minItems":1,"uniqueItems":true,"items":{"type":"string","minLength":1}},
     "sensor": {"type":"string","minLength":1},
     "calculate_at": {"type":"string","pattern":"^([01][0-9]|2[0-3]):[0-5][0-9]$"},
     "ready_at": {"type":"string","pattern":"^([01][0-9]|2[0-3]):[0-5][0-9]$"},
@@ -207,7 +208,8 @@
     },
     {
       "properties": {"type":{"const":"thermostat"}},
-      "required": ["device","check_interval"],
+      "required": ["check_interval"],
+      "oneOf": [{"required":["device"]},{"required":["devices"]}],
       "not": {
         "anyOf": [
           {"required":["action"]},
@@ -222,6 +224,7 @@
     }
   ],
   "allOf": [
+    {"if":{"required":["devices"]},"then":{"properties":{"type":{"const":"thermostat"}}}},
     {"if":{"anyOf":[{"required":["floors"]},{"required":["rate_above"]}]},"then":{"properties":{"type":{"const":"solar_guard"}}}},
     {"if":{"required":["local_temperature_calibration"]},"then":{"required":["weekly"],"properties":{"type":{"const":"thermostat"}}}},
     {
